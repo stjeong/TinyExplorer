@@ -34,3 +34,10 @@ Windows와 .NET 9 SDK가 필요합니다. 프로젝트는 C#과 Windows Forms를
 dotnet build TinyExplorer.sln
 dotnet run --project src/TinyExplorer.csproj
 ```
+
+## GitHub 릴리스
+
+GitHub Actions의 **Windows release**를 수동으로 실행하면 Windows x64용 ZIP과 MSIX가 실행 결과의 아티팩트에 올라갑니다. `v1.0.0` 형식의 버전 태그를 푸시하면 같은 파일을 해당 GitHub Release에도 첨부합니다.
+
+- **ZIP** — 압축을 풀고 `TinyExplorer.exe`를 실행합니다. .NET 런타임이 포함되어 있습니다.
+- **MSIX** — 서명되지 않은 Windows 11 테스트용 패키지입니다. 설치하려면 관리자 PowerShell에서 `Add-AppxPackage -Path .\TinyExplorer-1.0.0-win-x64.msix -AllowUnsigned`를 실행합니다.
