@@ -21,6 +21,7 @@ internal sealed class ExplorerTab : TabPage
         Dock = DockStyle.Fill,
         BorderStyle = BorderStyle.None,
         HideSelection = false,
+        LabelEdit = true,
         FullRowSelect = true,
         ShowLines = false,
         AccessibleName = "드라이브 및 폴더"
@@ -44,7 +45,7 @@ internal sealed class ExplorerTab : TabPage
         HideSelection = false,
         LabelEdit = true,
         FullRowSelect = true,
-        MultiSelect = false,
+        MultiSelect = true,
         AccessibleName = "파일 목록"
     };
     private readonly Label emptyFolder = new()
@@ -67,12 +68,14 @@ internal sealed class ExplorerTab : TabPage
     private int treeWidth = 245;
     private bool applyingLayout;
     private bool startingRename;
+    private bool startingTreeRename;
+    private bool reorderingTree;
 
     internal event EventHandler? FolderChanged;
     internal event Action? FolderProgressChanged;
     internal event Action<string>? OpenInNewTabRequested;
     internal event Action<string>? ToggleFavoriteRequested;
-    internal event Action<string>? EntryRenamed;
+    internal event Action<FileSystemInfo, string>? EntryRenamed;
     internal event Action<string, FolderSort>? FolderSortChanged;
     internal string? CurrentPath => tree.SelectedNode?.Tag as string;
     internal string Status { get; private set; } = "드라이브를 선택하세요.";
@@ -80,7 +83,7 @@ internal sealed class ExplorerTab : TabPage
     internal bool IsThisPc => tree.SelectedNode == thisPcNode;
     internal int? FilteredFileCount => CanSearch && HasActiveSearch ? files.Items.Count : null;
     private bool HasActiveSearch => searchPattern != "*" || searchTerm.Length > 0;
-    internal FileSystemInfo? SelectedListEntry => files.Focused && files.SelectedItems.Count > 0
+    internal FileSystemInfo? SelectedListEntry => files.Focused && files.SelectedItems.Count == 1
         ? files.SelectedItems[0].Tag as FileSystemInfo
         : null;
 
@@ -144,7 +147,7 @@ internal sealed class ExplorerTab : TabPage
 
         tree.AfterSelect += (_, e) =>
         {
-            if (e.Node is { Tag: string } node)
+            if (!reorderingTree && e.Node is { Tag: string } node)
                 ShowLocation(node);
         };
         tree.MouseDown += (_, e) =>
@@ -208,9 +211,37 @@ internal sealed class ExplorerTab : TabPage
         };
         tree.BeforeExpand += (_, e) =>
         {
-            if (e.Node is { } node && node.FirstNode is { Tag: null } &&
+            if (!reorderingTree && e.Node is { } node && node.FirstNode is { Tag: null } &&
                 (node != tree.SelectedNode || folderLoad is null))
                 e.Cancel = !TryPopulateTree(node);
+        };
+        tree.KeyDown += (_, e) =>
+        {
+            if (e.KeyData != Keys.F2 || tree.SelectedNode is not { Tag: string path } node ||
+                node == thisPcNode || Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)) is null)
+                return;
+
+            e.SuppressKeyPress = true;
+            startingTreeRename = true;
+            try
+            {
+                node.BeginEdit();
+            }
+            finally
+            {
+                startingTreeRename = false;
+            }
+        };
+        tree.BeforeLabelEdit += (_, e) => e.CancelEdit = !startingTreeRename;
+        tree.AfterLabelEdit += (_, e) =>
+        {
+            e.CancelEdit = true;
+            if (e.Label is { } name && e.Node?.Tag is string path)
+            {
+                var entry = new DirectoryInfo(path);
+                if (name != entry.Name)
+                    BeginInvoke(() => RenameEntry(entry, name));
+            }
         };
         files.ItemActivate += (_, _) => OpenSelectedEntry();
         files.KeyDown += (_, e) =>
@@ -222,7 +253,7 @@ internal sealed class ExplorerTab : TabPage
                 return;
             }
 
-            if (e.KeyData != Keys.F2 || files.SelectedItems.Count == 0)
+            if (e.KeyData != Keys.F2 || files.SelectedItems.Count != 1)
                 return;
 
             e.SuppressKeyPress = true;
@@ -442,7 +473,7 @@ internal sealed class ExplorerTab : TabPage
         }
         else
         {
-            ShowLocation(node, selectPath is null ? null : new FileSelection(selectPath));
+            ShowLocation(node, selectPath is null ? null : new FileSelection([selectPath], selectPath));
         }
     }
 
@@ -455,10 +486,16 @@ internal sealed class ExplorerTab : TabPage
         }
 
         FileSelection? selection = selectionAfterLoad;
-        if (files.SelectedItems.Count > 0 && files.SelectedItems[0] is { Tag: FileSystemInfo entry } selected)
+        if (files.SelectedItems.Count > 0)
         {
-            int rowsAbove = Math.Max(0, selected.Index - (files.TopItem?.Index ?? selected.Index));
-            selection = new FileSelection(entry.FullName, rowsAbove);
+            var paths = files.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag)
+                .OfType<FileSystemInfo>().Select(entry => entry.FullName).ToArray();
+            ListViewItem? anchor = files.FocusedItem is { Selected: true } focused ? focused : files.SelectedItems[0];
+            if (anchor?.Tag is FileSystemInfo entry)
+            {
+                int rowsAbove = Math.Max(0, anchor.Index - (files.TopItem?.Index ?? anchor.Index));
+                selection = new FileSelection(paths, entry.FullName, rowsAbove);
+            }
         }
         ShowLocation(node, selection, refreshOnly: true);
     }
@@ -482,6 +519,49 @@ internal sealed class ExplorerTab : TabPage
         entrySorter.Sort = GetSort(path);
         files.Sort();
         ListViewSortHeader.Set(files, entrySorter.Sort);
+    }
+
+    internal void ApplyDirectoryRename(string oldPath, string newPath)
+    {
+        string prefix = oldPath + Path.DirectorySeparatorChar;
+        var nodes = EnumerateTreeNodes().ToArray();
+        var affected = nodes.Where(node => node.Tag is string path &&
+            (string.Equals(path, oldPath, StringComparison.OrdinalIgnoreCase) ||
+             path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (affected.Length == 0)
+            return;
+
+        TreeNode? selected = tree.SelectedNode;
+        TreeNode? top = tree.TopNode;
+        var expanded = nodes.Where(node => node.IsExpanded).ToArray();
+        tree.BeginUpdate();
+        reorderingTree = true;
+        try
+        {
+            foreach (TreeNode node in affected)
+            {
+                string path = (string)node.Tag!;
+                string updated = newPath + path[oldPath.Length..];
+                node.Tag = updated;
+                if (node == directRoot)
+                    node.Text = updated;
+                else if (path.Length == oldPath.Length)
+                    node.Text = Path.GetFileName(newPath);
+            }
+            tree.Sort();
+            foreach (TreeNode node in expanded)
+                node.Expand();
+            tree.SelectedNode = selected;
+            if (top is not null)
+                tree.TopNode = top;
+        }
+        finally
+        {
+            reorderingTree = false;
+            tree.EndUpdate();
+        }
+        if (selected is not null && affected.Contains(selected))
+            ShowLocation(selected);
     }
 
     private FolderSort GetSort(string path) => folderSorts.GetValueOrDefault(path, FolderSort.Default);
@@ -777,7 +857,7 @@ internal sealed class ExplorerTab : TabPage
                     SelectFirstFileRow();
             }
             else if (selection is { } saved)
-                SelectFileRow(saved);
+                RestoreFileSelection(saved);
             Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개";
             emptyFolder.Visible = folderRows.Count == 0;
             PositionEmptyFolderMessage();
@@ -1021,34 +1101,41 @@ internal sealed class ExplorerTab : TabPage
             return;
         }
 
-        EntryRenamed?.Invoke(destination);
+        EntryRenamed?.Invoke(entry, destination);
     }
 
-    private readonly record struct FileSelection(string Path, int? RowsAbove = null);
+    private readonly record struct FileSelection(string[] Paths, string FocusedPath, int? RowsAbove = null);
 
     private void SelectFirstFileRow()
     {
         if (files.Items.Count == 0 || files.Items[0] is not { } first)
             return;
 
+        files.SelectedIndices.Clear();
         first.Selected = first.Focused = true;
         first.EnsureVisible();
     }
 
-    private void SelectFileRow(FileSelection selection)
+    private void RestoreFileSelection(FileSelection selection)
     {
-        foreach (ListViewItem item in files.Items)
+        var paths = new HashSet<string>(selection.Paths, StringComparer.Ordinal);
+        ListViewItem? focus = null;
+        foreach (var item in files.Items.OfType<ListViewItem>())
         {
-            if (item?.Tag is FileSystemInfo updated &&
-                string.Equals(updated.FullName, selection.Path, StringComparison.Ordinal))
-            {
-                item.Selected = item.Focused = true;
-                if (selection.RowsAbove is { } offset)
-                    files.TopItem = files.Items[Math.Max(0, item.Index - offset)];
-                item.EnsureVisible();
-                break;
-            }
+            if (item.Tag is not FileSystemInfo entry || !paths.Contains(entry.FullName))
+                continue;
+
+            item.Selected = true;
+            if (focus is null || string.Equals(entry.FullName, selection.FocusedPath, StringComparison.Ordinal))
+                focus = item;
         }
+        if (focus is null)
+            return;
+
+        focus.Focused = true;
+        if (selection.RowsAbove is { } offset)
+            files.TopItem = files.Items[Math.Max(0, focus.Index - offset)];
+        focus.EnsureVisible();
     }
 
     private void ShowRenameError(string message) =>
@@ -1067,7 +1154,7 @@ internal sealed class ExplorerTab : TabPage
 
     private void OpenSelectedEntry()
     {
-        if (files.SelectedItems.Count == 0 || files.SelectedItems[0].Tag is not FileSystemInfo entry)
+        if (files.SelectedItems.Count != 1 || files.SelectedItems[0].Tag is not FileSystemInfo entry)
             return;
 
         if (entry is DirectoryInfo directory && tree.SelectedNode is { } parent)

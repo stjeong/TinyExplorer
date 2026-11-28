@@ -564,7 +564,15 @@ internal sealed class ExplorerForm : Form
         };
         tab.OpenInNewTabRequested += path => AddTab(new TreeState(path, [path]));
         tab.ToggleFavoriteRequested += ToggleFavorite;
-        tab.EntryRenamed += path => RefreshContainingFolder(path, tab, path);
+        tab.EntryRenamed += (entry, path) =>
+        {
+            if (entry is DirectoryInfo)
+            {
+                foreach (ExplorerTab page in tabs.Pages)
+                    page.ApplyDirectoryRename(entry.FullName, path);
+            }
+            RefreshContainingFolder(path, tab, path);
+        };
         tab.FolderSortChanged += UpdateFolderSort;
         tabs.AddPage(tab);
         tabs.SelectedTab = tab;
