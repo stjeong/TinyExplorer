@@ -12,6 +12,8 @@ internal sealed class ExplorerForm : Form
     internal const int MaximumFontSize = 24;
     private readonly ExplorerTabs tabs = new();
     private readonly ContextMenuStrip favoritesMenu = new();
+    private readonly ContextMenuStrip tabContextMenu = new();
+    private readonly ToolStripMenuItem tabFavoriteItem = new();
     private readonly HashSet<string> favorites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon windowIcon = new(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
     private readonly TextBox address = new() { AccessibleName = "폴더 경로" };
@@ -51,6 +53,9 @@ internal sealed class ExplorerForm : Form
     private bool updating;
     private readonly bool newWindow;
     private readonly string? startingPath;
+    private readonly ActiveFolderWatcher folderWatcher;
+    private ExplorerTab? watchedTab;
+    private string? watchedPath;
     private ExplorerTab? ActiveTab => tabs.SelectedTab as ExplorerTab;
 
     public ExplorerForm() : this(false, null)
@@ -61,6 +66,7 @@ internal sealed class ExplorerForm : Form
     {
         this.newWindow = newWindow;
         this.startingPath = startingPath;
+        folderWatcher = new ActiveFolderWatcher(this);
         Text = $"TinyExplorer v{Application.ProductVersion.Split('+', 2)[0]}";
         Icon = windowIcon;
         AutoScaleMode = AutoScaleMode.None;
@@ -115,6 +121,14 @@ internal sealed class ExplorerForm : Form
         tabs.AddTabRequested += () => AddTab();
         tabs.CloseTabRequested += CloseTab;
         tabs.FavoritesRequested += ShowFavoritesMenu;
+        tabs.PageContextMenuRequested += ShowTabContextMenu;
+        tabs.PageOrderChanged += SaveSession;
+        tabFavoriteItem.Click += (_, _) =>
+        {
+            if (tabContextMenu.Tag is string path)
+                ToggleFavorite(path);
+        };
+        tabContextMenu.Items.Add(tabFavoriteItem);
     }
 
     private static TableLayoutPanel CreateField(TextBox input)
@@ -317,8 +331,10 @@ internal sealed class ExplorerForm : Form
     {
         if (disposing)
         {
+            folderWatcher.Dispose();
             folderSortCleanupTimer.Dispose();
             favoritesMenu.Dispose();
+            tabContextMenu.Dispose();
         }
         base.Dispose(disposing);
         if (disposing)
@@ -384,10 +400,10 @@ internal sealed class ExplorerForm : Form
             tabs.MoveSelection((keyData & Keys.Shift) != 0))
             return true;
 
-        if (keyData == Keys.Delete && ActiveTab?.SelectedListEntry is { } entry)
+        if (keyData == Keys.Delete && ActiveTab is { SelectedListEntry: { } entry } tab)
         {
             if (!changingFiles)
-                DeleteEntry(entry);
+                DeleteEntry(tab, entry);
             return true;
         }
 
@@ -402,8 +418,9 @@ internal sealed class ExplorerForm : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    private void DeleteEntry(FileSystemInfo entry)
+    private void DeleteEntry(ExplorerTab tab, FileSystemInfo entry)
     {
+        string? nextPath = tab.GetAdjacentFilePath();
         changingFiles = true;
         try
         {
@@ -411,12 +428,14 @@ internal sealed class ExplorerForm : Form
                 ? $"‘{entry.Name}’ 폴더와 그 안의 모든 항목을 휴지통으로 이동하시겠습니까?"
                 : $"‘{entry.Name}’ 파일을 휴지통으로 이동하시겠습니까?";
             if (MessageBox.Show(this, question, "삭제 확인", MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes)
                 return;
 
-            if (RecycledEntry.Recycle(entry.FullName, Handle) is { } recycled)
-                deletedEntries.Push(recycled);
-            RefreshContainingFolder(entry.FullName);
+            if (RecycledEntry.Recycle(entry.FullName, Handle) is not { } recycled)
+                return;
+
+            deletedEntries.Push(recycled);
+            RefreshContainingFolder(entry.FullName, tab, nextPath);
         }
         catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
         {
@@ -447,13 +466,13 @@ internal sealed class ExplorerForm : Form
         }
     }
 
-    private void RefreshContainingFolder(string path, ExplorerTab? selectIn = null)
+    private void RefreshContainingFolder(string path, ExplorerTab? selectIn = null, string? selectPath = null)
     {
         string? parent = Path.GetDirectoryName(path);
         foreach (ExplorerTab tab in tabs.Pages)
         {
             if (string.Equals(tab.CurrentPath, parent, StringComparison.OrdinalIgnoreCase))
-                tab.RefreshFolder(tab == selectIn ? path : null);
+                tab.RefreshFolder(tab == selectIn ? selectPath : null);
         }
     }
 
@@ -464,6 +483,7 @@ internal sealed class ExplorerForm : Form
         menu.Font = Font;
         status.Font = Font;
         favoritesMenu.Font = Font;
+        tabContextMenu.Font = Font;
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
@@ -500,7 +520,7 @@ internal sealed class ExplorerForm : Form
         };
         tab.OpenInNewTabRequested += path => AddTab(new TreeState(path, [path]));
         tab.ToggleFavoriteRequested += ToggleFavorite;
-        tab.EntryRenamed += path => RefreshContainingFolder(path, tab);
+        tab.EntryRenamed += path => RefreshContainingFolder(path, tab, path);
         tab.FolderSortChanged += UpdateFolderSort;
         tabs.AddPage(tab);
         tabs.SelectedTab = tab;
@@ -516,6 +536,17 @@ internal sealed class ExplorerForm : Form
             favorites.Remove(path);
         tabs.SetFavoriteCount(favorites.Count);
         SaveSession();
+    }
+
+    private void ShowTabContextMenu(ExplorerTab tab, Point location)
+    {
+        if (!tab.CanSearch || tab.CurrentPath is not { } path)
+            return;
+
+        path = Path.TrimEndingDirectorySeparator(path);
+        tabContextMenu.Tag = path;
+        tabFavoriteItem.Text = favorites.Contains(path) ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
+        tabContextMenu.Show(tabs, location);
     }
 
     private void ShowFavoritesMenu(Point location)
@@ -619,10 +650,35 @@ internal sealed class ExplorerForm : Form
 
     private void UpdateHeader()
     {
-        address.Text = ActiveTab?.CurrentPath ?? "";
-        fileFilter.Enabled = fileSearch.Enabled = ActiveTab?.CanSearch == true;
+        ExplorerTab? tab = ActiveTab;
+        address.Text = tab?.CurrentPath ?? "";
+        fileFilter.Enabled = fileSearch.Enabled = tab?.CanSearch == true;
+        UpdateFolderWatch(tab);
         UpdateSearchResults();
-        closeTab.Enabled = ActiveTab is not null;
+        closeTab.Enabled = tab is not null;
+    }
+
+    private void UpdateFolderWatch(ExplorerTab? tab)
+    {
+        if (Disposing || IsDisposed)
+            return;
+
+        string? path = tab?.CanSearch == true ? tab.CurrentPath : null;
+        bool switchedTab = tab != watchedTab;
+        if (!switchedTab && string.Equals(path, watchedPath, StringComparison.Ordinal))
+            return;
+
+        watchedTab = tab;
+        watchedPath = path;
+        folderWatcher.Watch(path, tab is null ? null : tab.RefreshWatchedFolder);
+        if (switchedTab && path is not null && IsHandleCreated)
+        {
+            BeginInvoke(() =>
+            {
+                if (!IsDisposed && tab == ActiveTab && string.Equals(tab?.CurrentPath, path, StringComparison.Ordinal))
+                    tab!.RefreshWatchedFolder();
+            });
+        }
     }
 
     private void UpdateSearchResults()

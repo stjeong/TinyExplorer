@@ -10,6 +10,11 @@ internal sealed class ExplorerTabs : TabControl
     private readonly TabPage newTab = new("+    ★ (0)") { AccessibleName = "새 탭, 즐겨 찾기 0개" };
     private TabButton? hoveredButton;
     private TabButton? pressedButton;
+    private ExplorerTab? dragPage;
+    private Point dragOrigin;
+    private int? dropIndex;
+    private bool dragging;
+    private bool reordering;
     private int favoriteCount;
     private int dpi = 96;
 
@@ -18,6 +23,8 @@ internal sealed class ExplorerTabs : TabControl
     internal event Action? AddTabRequested;
     internal event Action<ExplorerTab>? CloseTabRequested;
     internal event Action<Point>? FavoritesRequested;
+    internal event Action<ExplorerTab, Point>? PageContextMenuRequested;
+    internal event Action? PageOrderChanged;
 
     internal ExplorerTabs()
     {
@@ -64,6 +71,12 @@ internal sealed class ExplorerTabs : TabControl
             e.Cancel = true;
     }
 
+    protected override void OnSelectedIndexChanged(EventArgs e)
+    {
+        if (!reordering)
+            base.OnSelectedIndexChanged(e);
+    }
+
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
         if (e.Index < 0 || e.Index >= TabCount)
@@ -80,6 +93,7 @@ internal sealed class ExplorerTabs : TabControl
         {
             DrawButton(graphics, page, button, plus: true);
             DrawFavoritesButton(graphics, GetFavoritesBounds(bounds));
+            DrawDropMarker(graphics, bounds, e.Index);
             return;
         }
 
@@ -119,12 +133,28 @@ internal sealed class ExplorerTabs : TabControl
         string title = string.IsNullOrEmpty(page.Text) ? "내 PC" : page.Text;
         graphics.DrawString(title, Font, textBrush, textBounds, textFormat);
         DrawButton(graphics, page, button, plus: false);
+        DrawDropMarker(graphics, bounds, e.Index);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (dragPage is not null)
+        {
+            UpdateDrag(e.Location);
+            return;
+        }
         SetHoveredButton(HitButton(e.Location));
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Right)
+            return;
+
+        if (HitPage(e.Location) is { } page)
+            PageContextMenuRequested?.Invoke(page, e.Location);
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -166,12 +196,126 @@ internal sealed class ExplorerTabs : TabControl
             return;
         }
 
-        if (message.Msg == CaptureChanged && pressedButton is not null)
+        if (message.Msg == LeftButtonDown)
+        {
+            Point location = MousePositionInClient(message.LParam);
+            ExplorerTab? page = HitPage(location);
+            base.WndProc(ref message);
+            if (PageCount > 1 && page is not null && TabPages.Contains(page))
+            {
+                dragPage = page;
+                dragOrigin = location;
+                Capture = true;
+            }
+            return;
+        }
+
+        if (message.Msg == LeftButtonUp && dragPage is { } source)
+        {
+            UpdateDrag(MousePositionInClient(message.LParam));
+            int? destination = dropIndex;
+            ClearDrag();
+            Capture = false;
+            base.WndProc(ref message);
+            if (destination is { } index)
+                MovePage(source, index);
+            return;
+        }
+
+        if (message.Msg == CaptureChanged)
         {
             pressedButton = null;
-            Invalidate();
+            ClearDrag();
         }
         base.WndProc(ref message);
+    }
+
+    private ExplorerTab? HitPage(Point location)
+    {
+        for (int index = 0; index < PageCount; index++)
+        {
+            if (GetTabRect(index).Contains(location))
+                return TabPages[index] as ExplorerTab;
+        }
+        return null;
+    }
+
+    private void UpdateDrag(Point location)
+    {
+        if (!dragging)
+        {
+            int threshold = Px(5);
+            if (Math.Abs(location.X - dragOrigin.X) < threshold && Math.Abs(location.Y - dragOrigin.Y) < threshold)
+                return;
+            dragging = true;
+            SetHoveredButton(null);
+        }
+
+        int? next = FindDropIndex(location);
+        if (dropIndex != next)
+        {
+            dropIndex = next;
+            Invalidate();
+        }
+    }
+
+    private int? FindDropIndex(Point location)
+    {
+        Rectangle first = GetTabRect(0);
+        if (!ClientRectangle.Contains(location) || location.Y < first.Top || location.Y >= first.Bottom)
+            return null;
+
+        for (int index = 0; index < PageCount; index++)
+        {
+            Rectangle bounds = GetTabRect(index);
+            if (location.X < bounds.Left + bounds.Width / 2)
+                return index;
+        }
+        return PageCount;
+    }
+
+    private void ClearDrag()
+    {
+        dragPage = null;
+        dragging = false;
+        dropIndex = null;
+        Invalidate();
+    }
+
+    private void MovePage(ExplorerTab page, int insertionIndex)
+    {
+        int current = TabPages.IndexOf(page);
+        if (current < 0)
+            return;
+
+        int destination = insertionIndex > current ? insertionIndex - 1 : insertionIndex;
+        if (destination == current)
+            return;
+
+        bool selectionChanged = SelectedTab != page;
+        reordering = true;
+        try
+        {
+            TabPages.Remove(page);
+            TabPages.Insert(destination, page);
+            SelectedTab = page;
+        }
+        finally
+        {
+            reordering = false;
+        }
+        if (selectionChanged)
+            OnSelectedIndexChanged(EventArgs.Empty);
+        PageOrderChanged?.Invoke();
+    }
+
+    private void DrawDropMarker(Graphics graphics, Rectangle bounds, int index)
+    {
+        if (dropIndex != index)
+            return;
+
+        using var marker = new SolidBrush(ExplorerColors.Accent);
+        graphics.FillRectangle(marker, bounds.Left, bounds.Top + Px(3), Px(3), bounds.Height - Px(6));
     }
 
     private int Px(int value) => ExplorerForm.ScalePixels(value, dpi);

@@ -57,6 +57,7 @@ internal sealed class ExplorerTab : TabPage
     private readonly EntrySorter entrySorter = new();
     private readonly List<ListViewItem> folderRows = [];
     private CancellationTokenSource? folderLoad;
+    private string? pathToSelectAfterLoad;
     private string searchPattern = "*";
     private string searchTerm = "";
     private readonly Dictionary<string, FolderSort> folderSorts;
@@ -81,6 +82,16 @@ internal sealed class ExplorerTab : TabPage
     internal FileSystemInfo? SelectedListEntry => files.Focused && files.SelectedItems.Count > 0
         ? files.SelectedItems[0].Tag as FileSystemInfo
         : null;
+
+    internal string? GetAdjacentFilePath()
+    {
+        if (files.SelectedIndices.Count == 0 || files.Items.Count < 2)
+            return null;
+
+        int index = files.SelectedIndices[0];
+        int neighbor = index + 1 < files.Items.Count ? index + 1 : index - 1;
+        return (files.Items[neighbor]?.Tag as FileSystemInfo)?.FullName;
+    }
 
     internal ExplorerTab(bool hideHiddenItems, Dictionary<string, FolderSort> folderSorts, IReadOnlySet<string> favorites)
     {
@@ -426,6 +437,17 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
+    internal void RefreshWatchedFolder()
+    {
+        if (tree.SelectedNode is not { } node || node == thisPcNode)
+            return;
+
+        string? selectedPath = files.SelectedItems.Count > 0
+            ? (files.SelectedItems[0].Tag as FileSystemInfo)?.FullName
+            : null;
+        ShowLocation(node, selectedPath ?? pathToSelectAfterLoad, refreshOnly: true);
+    }
+
     internal void ApplyFolderSort(string path)
     {
         if (folderLoad is not null || !string.Equals(CurrentPath, path, StringComparison.OrdinalIgnoreCase))
@@ -614,7 +636,7 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    private void ShowLocation(TreeNode node, string? selectPath = null)
+    private void ShowLocation(TreeNode node, string? selectPath = null, bool refreshOnly = false)
     {
         if (Disposing || IsDisposed || Parent is not TabControl owner || owner.Disposing || owner.IsDisposed)
             return;
@@ -628,7 +650,7 @@ internal sealed class ExplorerTab : TabPage
                 {
                     if (!Disposing && !IsDisposed && Parent == owner && !owner.Disposing &&
                         owner.TabPages.Contains(this) && tree.SelectedNode == node)
-                        ShowLocation(node, selectPath);
+                        ShowLocation(node, selectPath, refreshOnly);
                 });
             }
             return;
@@ -651,29 +673,34 @@ internal sealed class ExplorerTab : TabPage
             return;
         }
 
-        _ = LoadFolderAsync(node, selectPath);
+        _ = LoadFolderAsync(node, selectPath, refreshOnly);
     }
 
     private void CancelFolderLoad()
     {
         CancellationTokenSource? previous = folderLoad;
         folderLoad = null;
+        pathToSelectAfterLoad = null;
         previous?.Cancel();
     }
 
-    private async Task LoadFolderAsync(TreeNode node, string? selectPath)
+    private async Task LoadFolderAsync(TreeNode node, string? selectPath, bool refreshOnly)
     {
         using var load = new CancellationTokenSource();
         folderLoad = load;
+        pathToSelectAfterLoad = selectPath;
         CancellationToken token = load.Token;
         string path = (string)node.Tag!;
         string title = Text;
         Text = $"{title} ⌛";
-        files.ListViewItemSorter = null;
-        ListViewSortHeader.Set(files, null);
-        ClearFileRows();
+        bool keepingPreviousRows = refreshOnly;
+        if (!keepingPreviousRows)
+            BeginFileRows();
         Status = "폴더를 읽는 중…";
-        FolderChanged?.Invoke(this, EventArgs.Empty);
+        if (refreshOnly)
+            FolderProgressChanged?.Invoke();
+        else
+            FolderChanged?.Invoke(this, EventArgs.Empty);
 
         var channel = Channel.CreateBounded<FileSystemInfo[]>(1);
         FileAttributes attributesToSkip = enumeration.AttributesToSkip;
@@ -684,6 +711,11 @@ internal sealed class ExplorerTab : TabPage
             await foreach (var batch in channel.Reader.ReadAllAsync(token))
             {
                 token.ThrowIfCancellationRequested();
+                if (keepingPreviousRows)
+                {
+                    BeginFileRows();
+                    keepingPreviousRows = false;
+                }
                 var rows = new ListViewItem[batch.Length];
                 for (int index = 0; index < batch.Length; index++)
                 {
@@ -704,6 +736,8 @@ internal sealed class ExplorerTab : TabPage
             }
 
             token.ThrowIfCancellationRequested();
+            if (keepingPreviousRows)
+                BeginFileRows();
             FolderSort sort = GetSort(path);
             ReplaceTreeChildren(node, folders);
             entrySorter.Sort = sort;
@@ -720,7 +754,7 @@ internal sealed class ExplorerTab : TabPage
         {
             if (!token.IsCancellationRequested)
             {
-                ClearFileRows();
+                BeginFileRows();
                 Status = $"폴더를 읽을 수 없습니다. {ex.Message}";
             }
         }
@@ -730,6 +764,7 @@ internal sealed class ExplorerTab : TabPage
             if (folderLoad == load)
             {
                 folderLoad = null;
+                pathToSelectAfterLoad = null;
                 Text = title;
                 FolderProgressChanged?.Invoke();
             }
@@ -829,6 +864,13 @@ internal sealed class ExplorerTab : TabPage
         folderRows.Clear();
         files.Items.Clear();
         emptyFolder.Hide();
+    }
+
+    private void BeginFileRows()
+    {
+        files.ListViewItemSorter = null;
+        ListViewSortHeader.Set(files, null);
+        ClearFileRows();
     }
 
     private void PositionEmptyFolderMessage() =>
