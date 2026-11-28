@@ -537,7 +537,7 @@ internal sealed class ExplorerForm : Form
         navigationBar.RowStyles[0].Height = textHeight + fieldPadding.Vertical;
         tabs.ApplyDpi(dpi, fontSize);
         foreach (ExplorerTab tab in tabs.Pages)
-            tab.ApplyDpi(dpi, fontSize);
+            tab.ApplyDpi(dpi, fontSize, Font);
         navigationBar.PerformLayout();
     }
 
@@ -560,7 +560,7 @@ internal sealed class ExplorerForm : Form
         tab.FolderSortChanged += UpdateFolderSort;
         tabs.AddPage(tab);
         tabs.SelectedTab = tab;
-        tab.ApplyDpi(DeviceDpi, fontSize);
+        tab.ApplyDpi(DeviceDpi, fontSize, Font);
         tab.RestoreTreeState(state ?? new TreeState(null, []));
         UpdateHeader();
         return tab;

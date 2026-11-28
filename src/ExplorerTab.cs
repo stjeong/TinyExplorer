@@ -183,7 +183,7 @@ internal sealed class ExplorerTab : TabPage
             if (!CanSearch || CurrentPath is not { } parentPath || FindForm() is not { } owner)
                 return;
 
-            using var dialog = new NewFolderForm(parentPath, Font);
+            using var dialog = new NewFolderForm(parentPath, files.Font);
             if (dialog.ShowDialog(owner) == DialogResult.OK)
                 RefreshFolder();
         };
@@ -214,6 +214,13 @@ internal sealed class ExplorerTab : TabPage
         files.ItemActivate += (_, _) => OpenSelectedEntry();
         files.KeyDown += (_, e) =>
         {
+            if (e.KeyData == Keys.Back && files.Focused)
+            {
+                e.SuppressKeyPress = true;
+                GoUp();
+                return;
+            }
+
             if (e.KeyData != Keys.F2 || files.SelectedItems.Count == 0)
                 return;
 
@@ -333,10 +340,11 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    internal void ApplyDpi(int newDpi, int points)
+    internal void ApplyDpi(int newDpi, int points, Font explorerFont)
     {
         dpi = newDpi;
         fontSize = points;
+        tree.Font = files.Font = explorerFont;
         split.Panel1.Padding = new Padding(Px(8), Px(8), Px(4), Px(8));
         split.Panel2.Padding = new Padding(Px(8), Px(8), Px(8), 0);
         tree.Indent = Px(20);
@@ -367,7 +375,7 @@ internal sealed class ExplorerTab : TabPage
     private void ApplyEntryIcons()
     {
         int iconSize = Px(16);
-        Font font = Font;
+        Font font = files.Font;
         double fontHeight = fontSize * dpi / 72.0 * font.FontFamily.GetLineSpacing(font.Style)
             / font.FontFamily.GetEmHeight(font.Style);
         int rowHeight = Math.Max(Px(26), (int)Math.Ceiling(fontHeight) + Px(8));
@@ -963,10 +971,10 @@ internal sealed class ExplorerTab : TabPage
             files.Items[e.Item].Tag is not FileSystemInfo entry || name == entry.Name)
             return;
 
-        BeginInvoke(() => { _ = RenameEntryAsync(entry, name); });
+        BeginInvoke(() => RenameEntry(entry, name));
     }
 
-    private async Task RenameEntryAsync(FileSystemInfo entry, string name)
+    private void RenameEntry(FileSystemInfo entry, string name)
     {
         if (name.Length == 0 || name.EndsWith('.') || name.EndsWith(' ') ||
             name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
@@ -980,18 +988,16 @@ internal sealed class ExplorerTab : TabPage
         if (!MoveFileW(ForRename(entry.FullName), ForRename(destination)))
         {
             var error = new Win32Exception(Marshal.GetLastWin32Error());
-            string message = error.Message;
             // Renaming a folder with an open descendant can fail with access denied.
             if (error.NativeErrorCode is 5 or 32 or 33)
             {
-                string[] processes = await Task.Run(() => FileLockProcesses.Find(entry));
-                if (processes.Length > 0)
-                    message += "\n\n파일을 사용 중인 프로세스\n" + string.Join("\n", processes);
-                else if (error.NativeErrorCode is 32 or 33)
-                    message += "\n\n파일을 사용 중인 프로세스를 확인할 수 없습니다.";
+                using var dialog = new RenameErrorForm(error.Message, Font, () => FileLockProcesses.Find(entry));
+                dialog.ShowDialog(FindForm());
             }
-            if (!IsDisposed && !Disposing)
-                ShowRenameError(message);
+            else
+            {
+                ShowRenameError(error.Message);
+            }
             return;
         }
 

@@ -15,6 +15,7 @@ internal sealed class NewFolderForm : Form
         this.parentPath = parentPath;
         Text = "새 폴더";
         Font = font;
+        name.Font = font;
         AutoScaleMode = AutoScaleMode.None;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
