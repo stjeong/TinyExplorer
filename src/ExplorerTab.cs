@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO.Enumeration;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Threading.Channels;
 using Microsoft.Win32;
 
 namespace TinyExplorer;
@@ -11,6 +12,7 @@ internal sealed class ExplorerTab : TabPage
 {
     private const string FolderImageKey = "folder";
     private const string ThisPc = "This PC";
+    private const int FolderBatchSize = 200;
     private readonly EnumerationOptions enumeration = new();
     private readonly SplitContainer split = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
     private readonly TreeView tree = new()
@@ -51,7 +53,8 @@ internal sealed class ExplorerTab : TabPage
         Visible = false
     };
     private readonly EntrySorter entrySorter = new();
-    private ListViewItem[] folderRows = [];
+    private readonly List<ListViewItem> folderRows = [];
+    private CancellationTokenSource? folderLoad;
     private string searchPattern = "*";
     private string searchTerm = "";
     private readonly Dictionary<string, FolderSort> folderSorts;
@@ -63,6 +66,7 @@ internal sealed class ExplorerTab : TabPage
     private bool startingRename;
 
     internal event EventHandler? FolderChanged;
+    internal event Action? FolderProgressChanged;
     internal event Action<string>? OpenInNewTabRequested;
     internal event Action<string>? ToggleFavoriteRequested;
     internal event Action<string>? EntryRenamed;
@@ -70,6 +74,7 @@ internal sealed class ExplorerTab : TabPage
     internal string? CurrentPath => tree.SelectedNode?.Tag as string;
     internal string Status { get; private set; } = "드라이브를 선택하세요.";
     internal bool CanSearch => tree.SelectedNode is { Tag: string } node && node != thisPcNode;
+    internal bool IsThisPc => tree.SelectedNode == thisPcNode;
     internal int? FilteredFileCount => CanSearch && HasActiveSearch ? files.Items.Count : null;
     private bool HasActiveSearch => searchPattern != "*" || searchTerm.Length > 0;
     internal FileSystemInfo? SelectedListEntry => files.Focused && files.SelectedItems.Count > 0
@@ -105,9 +110,7 @@ internal sealed class ExplorerTab : TabPage
         split.Panel2.Controls.Add(driveOverview);
         split.Panel2.Controls.Add(emptyFolder);
         emptyFolder.BringToFront();
-        files.SizeChanged += (_, _) => PositionEmptyFolderMessage();
         files.LocationChanged += (_, _) => PositionEmptyFolderMessage();
-        emptyFolder.SizeChanged += (_, _) => PositionEmptyFolderMessage();
         emptyFolder.MouseUp += (_, e) =>
         {
             if (e.Button == MouseButtons.Right && CanSearch)
@@ -148,6 +151,12 @@ internal sealed class ExplorerTab : TabPage
             if (folderMenu.Tag is string path)
                 OpenInWindowsExplorer(path);
         };
+        var openInTerminal = new ToolStripMenuItem("터미널에서 열기");
+        openInTerminal.Click += (_, _) =>
+        {
+            if (folderMenu.Tag is string path)
+                OpenInTerminal(path);
+        };
         toggleFavorite.Click += (_, _) =>
         {
             if (folderMenu.Tag is string path)
@@ -162,7 +171,7 @@ internal sealed class ExplorerTab : TabPage
             if (dialog.ShowDialog(owner) == DialogResult.OK)
                 RefreshFolder();
         };
-        folderMenu.Items.AddRange([openInNewTab, openInExplorer, new ToolStripSeparator(), toggleFavorite,
+        folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, new ToolStripSeparator(), toggleFavorite,
             newFolderSeparator, newFolder]);
         tree.NodeMouseClick += (_, e) =>
         {
@@ -179,8 +188,9 @@ internal sealed class ExplorerTab : TabPage
         };
         tree.BeforeExpand += (_, e) =>
         {
-            if (e.Node is { } node && node.FirstNode is { Tag: null })
-                e.Cancel = !TryPopulate(node, updateFiles: false);
+            if (e.Node is { } node && node.FirstNode is { Tag: null } &&
+                (node != tree.SelectedNode || folderLoad is null))
+                e.Cancel = !TryPopulateTree(node);
         };
         files.ItemActivate += (_, _) => OpenSelectedEntry();
         files.KeyDown += (_, e) =>
@@ -234,6 +244,33 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
+    private void OpenInTerminal(string path)
+    {
+        try
+        {
+            string alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft", "WindowsApps", "wt.exe");
+            // Keep folder names out of Terminal's command parser, where semicolons separate commands.
+            var terminal = new ProcessStartInfo(alias) { WorkingDirectory = path };
+            terminal.ArgumentList.Add("-d");
+            terminal.ArgumentList.Add(".");
+            try
+            {
+                using var process = Process.Start(terminal);
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
+            {
+                string powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+                using var process = Process.Start(new ProcessStartInfo(powershell) { WorkingDirectory = path });
+            }
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            Status = $"터미널을 열 수 없습니다. {ex.Message}";
+            FolderProgressChanged?.Invoke();
+        }
+    }
+
     internal void ApplyDpi(int newDpi, int points)
     {
         dpi = newDpi;
@@ -243,6 +280,7 @@ internal sealed class ExplorerTab : TabPage
         tree.Indent = Px(20);
         ApplySplitter();
         ApplyEntryIcons();
+        PositionEmptyFolderMessage();
         driveOverview.ApplyDpi(dpi);
         folderMenu.Font = Font;
         files.Columns[0].Width = ColumnWidth(300);
@@ -252,6 +290,8 @@ internal sealed class ExplorerTab : TabPage
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing)
+            CancelFolderLoad();
         base.Dispose(disposing);
         if (disposing)
         {
@@ -318,7 +358,7 @@ internal sealed class ExplorerTab : TabPage
             tree.SelectedNode = node.Parent ?? thisPcNode;
     }
 
-    internal void RefreshFolder()
+    internal void RefreshFolder(string? selectPath = null)
     {
         if (tree.SelectedNode is not { } node || node == thisPcNode)
         {
@@ -330,12 +370,15 @@ internal sealed class ExplorerTab : TabPage
         }
         else
         {
-            ShowLocation(node);
+            ShowLocation(node, selectPath);
         }
     }
 
     internal void ApplyFolderSort(string path)
     {
+        if (folderLoad is not null && string.Equals(CurrentPath, path, StringComparison.OrdinalIgnoreCase))
+            return;
+
         var nodes = EnumerateTreeNodes().ToArray();
         if (nodes.Any(node => node.Nodes.Count > 1 &&
                 string.Equals(node.Tag as string, path, StringComparison.OrdinalIgnoreCase)))
@@ -373,10 +416,11 @@ internal sealed class ExplorerTab : TabPage
     internal void SetHiddenItemVisibility(bool hideHiddenItems)
     {
         TreeState state = CaptureTreeState();
+        CancelFolderLoad();
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
         Text = ThisPc;
         Status = "드라이브를 선택하세요.";
-        ShowFiles(null);
+        ClearFileRows();
         LoadDrives();
         RestoreTreeState(state);
     }
@@ -416,6 +460,8 @@ internal sealed class ExplorerTab : TabPage
 
             foreach (string path in state.ExpandedPaths ?? [])
             {
+                if (string.Equals(path, state.SelectedPath, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 TreeNode? node = FindExistingNode(path, out bool exactMatch);
                 if (exactMatch)
                     node?.Expand();
@@ -427,6 +473,8 @@ internal sealed class ExplorerTab : TabPage
                 ShowLocation(selected);
             else
                 tree.SelectedNode = selected;
+            if ((state.ExpandedPaths ?? []).Contains(selected.Tag as string, StringComparer.OrdinalIgnoreCase))
+                selected.Expand();
             selected.EnsureVisible();
         }
         finally
@@ -469,7 +517,7 @@ internal sealed class ExplorerTab : TabPage
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
         foreach (string component in components)
         {
-            if (node.FirstNode is { Tag: null } && !TryPopulate(node, updateFiles: false))
+            if (node.FirstNode is { Tag: null } && !TryPopulateTree(node))
                 return node;
 
             TreeNode? child = node.Nodes.Cast<TreeNode>().FirstOrDefault(candidate =>
@@ -541,7 +589,7 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    private void ShowLocation(TreeNode node)
+    private void ShowLocation(TreeNode node, string? selectPath = null)
     {
         if (Disposing || IsDisposed || Parent is not TabControl owner || owner.Disposing || owner.IsDisposed)
             return;
@@ -555,12 +603,13 @@ internal sealed class ExplorerTab : TabPage
                 {
                     if (!Disposing && !IsDisposed && Parent == owner && !owner.Disposing &&
                         owner.TabPages.Contains(this) && tree.SelectedNode == node)
-                        ShowLocation(node);
+                        ShowLocation(node, selectPath);
                 });
             }
             return;
         }
 
+        CancelFolderLoad();
         bool showDrives = node == thisPcNode;
         string path = (string)node.Tag!;
         string name = showDrives ? ThisPc : Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
@@ -577,96 +626,186 @@ internal sealed class ExplorerTab : TabPage
             return;
         }
 
-        TryPopulate(node, updateFiles: true);
-        FolderChanged?.Invoke(this, EventArgs.Empty);
+        _ = LoadFolderAsync(node, selectPath);
     }
 
-    private bool TryPopulate(TreeNode node, bool updateFiles)
+    private void CancelFolderLoad()
+    {
+        CancellationTokenSource? previous = folderLoad;
+        folderLoad = null;
+        previous?.Cancel();
+    }
+
+    private async Task LoadFolderAsync(TreeNode node, string? selectPath)
+    {
+        using var load = new CancellationTokenSource();
+        folderLoad = load;
+        CancellationToken token = load.Token;
+        string path = (string)node.Tag!;
+        string title = Text;
+        Text = $"{title} ⌛";
+        files.ListViewItemSorter = null;
+        ClearFileRows();
+        Status = "폴더를 읽는 중…";
+        FolderChanged?.Invoke(this, EventArgs.Empty);
+
+        var channel = Channel.CreateBounded<FileSystemInfo[]>(1);
+        FileAttributes attributesToSkip = enumeration.AttributesToSkip;
+        var folders = new List<DirectoryInfo>();
+        _ = Task.Run(() => ReadFolderBatchesAsync(path, attributesToSkip, channel.Writer, token));
+        try
+        {
+            await foreach (var batch in channel.Reader.ReadAllAsync(token))
+            {
+                token.ThrowIfCancellationRequested();
+                var rows = new ListViewItem[batch.Length];
+                for (int index = 0; index < batch.Length; index++)
+                {
+                    FileSystemInfo entry = batch[index];
+                    FileInfo? file = entry as FileInfo;
+                    if (entry is DirectoryInfo folder)
+                        folders.Add(folder);
+                    rows[index] = new ListViewItem(
+                        [entry.Name, file?.Length.ToString("N0") ?? "", entry.LastWriteTime.ToString("g")],
+                        file is null ? FolderImageKey : "file" + file.Extension) { Tag = entry };
+                }
+                folderRows.AddRange(rows);
+                AddVisibleRows(rows);
+                Status = $"폴더를 읽는 중… {folderRows.Count:N0}개";
+                FolderProgressChanged?.Invoke();
+                // Let the first batch paint and let input run between buffered batches.
+                await Task.Delay(1, token);
+            }
+
+            token.ThrowIfCancellationRequested();
+            FolderSort sort = GetSort(path);
+            folders.Sort(sort.Compare);
+            ReplaceTreeChildren(node, folders);
+            entrySorter.Sort = sort;
+            files.ListViewItemSorter = entrySorter;
+            if (selectPath is not null)
+                SelectFileRow(selectPath);
+            Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개  |  크기 단위 B";
+            emptyFolder.Visible = folderRows.Count == 0;
+            PositionEmptyFolderMessage();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            if (!token.IsCancellationRequested)
+            {
+                ClearFileRows();
+                Status = $"폴더를 읽을 수 없습니다. {ex.Message}";
+            }
+        }
+        finally
+        {
+            load.Cancel();
+            if (folderLoad == load)
+            {
+                folderLoad = null;
+                Text = title;
+                FolderProgressChanged?.Invoke();
+            }
+        }
+    }
+
+    private static async Task ReadFolderBatchesAsync(string path, FileAttributes attributesToSkip,
+        ChannelWriter<FileSystemInfo[]> writer, CancellationToken token)
     {
         try
         {
-            bool hideHiddenItems = (enumeration.AttributesToSkip & FileAttributes.Hidden) != 0;
+            var options = new EnumerationOptions { AttributesToSkip = attributesToSkip };
+            bool hideDotNames = (attributesToSkip & FileAttributes.Hidden) != 0;
+            var batch = new List<FileSystemInfo>(FolderBatchSize);
+            foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos("*", options))
+            {
+                token.ThrowIfCancellationRequested();
+                if (hideDotNames && entry.Name.StartsWith('.'))
+                    continue;
+                batch.Add(entry);
+                if (batch.Count == FolderBatchSize)
+                {
+                    await writer.WriteAsync(batch.ToArray(), token).ConfigureAwait(false);
+                    batch.Clear();
+                }
+            }
+            if (batch.Count > 0)
+                await writer.WriteAsync(batch.ToArray(), token).ConfigureAwait(false);
+            writer.TryComplete();
+        }
+        catch (Exception ex)
+        {
+            writer.TryComplete(ex);
+        }
+    }
+
+    private bool TryPopulateTree(TreeNode node)
+    {
+        try
+        {
             string path = (string)node.Tag!;
-            FolderSort sort = GetSort(path);
-            var entries = new DirectoryInfo(path).EnumerateFileSystemInfos("*", enumeration)
-                .Where(entry => !hideHiddenItems || !entry.Name.StartsWith('.'))
-                .ToArray();
-            var directories = entries.OfType<DirectoryInfo>().ToArray();
-            Array.Sort(directories, sort.Compare);
-            if (updateFiles)
-            {
-                entrySorter.Sort = sort;
-                var folderItems = entries.OfType<DirectoryInfo>().Select(directory =>
-                    new ListViewItem([directory.Name, "", directory.LastWriteTime.ToString("g")], FolderImageKey)
-                    {
-                        Tag = directory
-                    });
-                var fileItems = entries.OfType<FileInfo>().Select(file =>
-                    new ListViewItem([file.Name, file.Length.ToString("N0"), file.LastWriteTime.ToString("g")], "file" + file.Extension)
-                    {
-                        Tag = file
-                    }).ToArray();
-                ShowFiles([..folderItems, ..fileItems]);
-                Status = $"파일 {fileItems.Length:N0}개  |  폴더 {directories.Length:N0}개  |  크기 단위 B";
-            }
-
-            // Reuse existing nodes so revisiting a folder preserves expanded branches.
-            var existing = node.Nodes.Cast<TreeNode>()
-                .Where(child => child.Tag is string)
-                .ToDictionary(child => (string)child.Tag!, StringComparer.Ordinal);
-            var children = new TreeNode[directories.Length];
-            for (int index = 0; index < directories.Length; index++)
-            {
-                DirectoryInfo directory = directories[index];
-                if (existing.GetValueOrDefault(directory.FullName) is FolderNode child)
-                {
-                    child.Directory = directory;
-                    children[index] = child;
-                }
-                else
-                {
-                    var newNode = new FolderNode(directory) { Tag = directory.FullName };
-                    newNode.Nodes.Add(new TreeNode());
-                    children[index] = newNode;
-                }
-            }
-            if (node.Nodes.Cast<TreeNode>().SequenceEqual(children))
-                return true;
-
-            tree.BeginUpdate();
-            try
-            {
-                node.Nodes.Clear();
-                node.Nodes.AddRange(children);
-            }
-            finally
-            {
-                tree.EndUpdate();
-            }
+            bool hideDotNames = (enumeration.AttributesToSkip & FileAttributes.Hidden) != 0;
+            var directories = new DirectoryInfo(path).EnumerateDirectories("*", enumeration)
+                .Where(directory => !hideDotNames || !directory.Name.StartsWith('.')).ToList();
+            directories.Sort(GetSort(path).Compare);
+            ReplaceTreeChildren(node, directories);
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
         {
-            if (updateFiles)
-                ShowFiles(null);
             Status = $"폴더를 읽을 수 없습니다. {ex.Message}";
             FolderChanged?.Invoke(this, EventArgs.Empty);
             return false;
         }
     }
 
-    private void ShowFiles(ListViewItem[]? items)
+    private void ReplaceTreeChildren(TreeNode node, IReadOnlyList<DirectoryInfo> directories)
     {
-        folderRows = items ?? [];
-        RenderFileRows();
-        emptyFolder.Visible = items is { Length: 0 };
-        PositionEmptyFolderMessage();
+        // Reuse existing nodes so revisiting a folder preserves expanded branches.
+        var existing = node.Nodes.Cast<TreeNode>()
+            .Where(child => child.Tag is string)
+            .ToDictionary(child => (string)child.Tag!, StringComparer.Ordinal);
+        var children = new TreeNode[directories.Count];
+        for (int index = 0; index < directories.Count; index++)
+        {
+            DirectoryInfo directory = directories[index];
+            if (existing.GetValueOrDefault(directory.FullName) is FolderNode child)
+            {
+                child.Directory = directory;
+                children[index] = child;
+            }
+            else
+            {
+                children[index] = CreateFolderNode(directory);
+            }
+        }
+        if (node.Nodes.Cast<TreeNode>().SequenceEqual(children))
+            return;
+
+        tree.BeginUpdate();
+        try
+        {
+            node.Nodes.Clear();
+            node.Nodes.AddRange(children);
+        }
+        finally
+        {
+            tree.EndUpdate();
+        }
+    }
+
+    private void ClearFileRows()
+    {
+        folderRows.Clear();
+        files.Items.Clear();
+        emptyFolder.Hide();
     }
 
     private void PositionEmptyFolderMessage() =>
         emptyFolder.Location = new Point(
-            files.Left + Math.Max(0, (files.Width - emptyFolder.Width) / 2),
-            files.Top + Math.Max(0, (files.Height - emptyFolder.Height) / 2));
+            files.Left + Px(8),
+            files.Top + files.Font.Height + Px(16));
 
     internal void SetSearch(string pattern, string query)
     {
@@ -685,17 +824,22 @@ internal sealed class ExplorerTab : TabPage
 
     private void RenderFileRows()
     {
-        ListViewItem[] items = HasActiveSearch
-            ? folderRows.Where(item => item.Tag is FileInfo file
+        files.Items.Clear();
+        AddVisibleRows(folderRows);
+    }
+
+    private void AddVisibleRows(IEnumerable<ListViewItem> rows)
+    {
+        var items = (HasActiveSearch
+            ? rows.Where(item => item.Tag is FileInfo file
                 && FileSystemName.MatchesSimpleExpression(searchPattern, file.Name, ignoreCase: true)
-                && file.Name.Contains(searchTerm, StringComparison.OrdinalIgnoreCase)).ToArray()
-            : folderRows;
+                && file.Name.Contains(searchTerm, StringComparison.OrdinalIgnoreCase))
+            : rows).ToArray();
         ApplyEntryIcons();
         AddFileTypeIcons(entryImages!, items);
         files.BeginUpdate();
         try
         {
-            files.Items.Clear();
             files.Items.AddRange(items);
         }
         finally
@@ -745,6 +889,13 @@ internal sealed class ExplorerTab : TabPage
         return node;
     }
 
+    private static FolderNode CreateFolderNode(DirectoryInfo directory)
+    {
+        var node = new FolderNode(directory) { Tag = directory.FullName };
+        node.Nodes.Add(new TreeNode());
+        return node;
+    }
+
     private void FinishRename(object? sender, LabelEditEventArgs e)
     {
         // The refreshed file list supplies the label after the on-disk rename succeeds.
@@ -775,10 +926,14 @@ internal sealed class ExplorerTab : TabPage
         }
 
         EntryRenamed?.Invoke(destination);
+    }
+
+    private void SelectFileRow(string path)
+    {
         foreach (ListViewItem item in files.Items)
         {
             if (item.Tag is FileSystemInfo updated &&
-                string.Equals(updated.FullName, destination, StringComparison.Ordinal))
+                string.Equals(updated.FullName, path, StringComparison.Ordinal))
             {
                 item.Selected = item.Focused = true;
                 item.EnsureVisible();
@@ -806,18 +961,24 @@ internal sealed class ExplorerTab : TabPage
         if (files.SelectedItems.Count == 0 || files.SelectedItems[0].Tag is not FileSystemInfo entry)
             return;
 
-        if (entry is DirectoryInfo)
+        if (entry is DirectoryInfo directory && tree.SelectedNode is { } parent)
         {
-            var node = FindExistingNode(entry.FullName, out bool exactMatch);
-            if (exactMatch && node is not null)
+            TreeNode? node = parent.Nodes.Cast<TreeNode>().FirstOrDefault(child =>
+                string.Equals(child.Tag as string, directory.FullName, StringComparison.Ordinal));
+            if (node is null && folderLoad is not null)
             {
-                tree.SelectedNode = node;
-                node.EnsureVisible();
+                node = CreateFolderNode(directory);
+                parent.Nodes.Add(node);
             }
-            else
+
+            if (node is null)
             {
                 RefreshFolder();
+                return;
             }
+            parent.Expand();
+            tree.SelectedNode = node;
+            node.EnsureVisible();
             return;
         }
 

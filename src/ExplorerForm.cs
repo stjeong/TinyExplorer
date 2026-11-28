@@ -79,7 +79,9 @@ internal sealed class ExplorerForm : Form
         closeTab.ShortcutKeys = Keys.Control | Keys.W;
         closeTab.Click += (_, _) =>
         {
-            if (ActiveTab is { } tab)
+            if (tabs.PageCount == 1 && ActiveTab?.IsThisPc == true)
+                Close();
+            else if (ActiveTab is { } tab)
                 CloseTab(tab);
         };
         file.DropDownItems.Add(closeTab);
@@ -445,13 +447,13 @@ internal sealed class ExplorerForm : Form
         }
     }
 
-    private void RefreshContainingFolder(string path)
+    private void RefreshContainingFolder(string path, ExplorerTab? selectIn = null)
     {
         string? parent = Path.GetDirectoryName(path);
         foreach (ExplorerTab tab in tabs.Pages)
         {
             if (string.Equals(tab.CurrentPath, parent, StringComparison.OrdinalIgnoreCase))
-                tab.RefreshFolder();
+                tab.RefreshFolder(tab == selectIn ? path : null);
         }
     }
 
@@ -491,9 +493,14 @@ internal sealed class ExplorerForm : Form
             if (tab == ActiveTab)
                 UpdateHeader();
         };
+        tab.FolderProgressChanged += () =>
+        {
+            if (tab == ActiveTab)
+                UpdateSearchResults();
+        };
         tab.OpenInNewTabRequested += path => AddTab(new TreeState(path, [path]));
         tab.ToggleFavoriteRequested += ToggleFavorite;
-        tab.EntryRenamed += RefreshContainingFolder;
+        tab.EntryRenamed += path => RefreshContainingFolder(path, tab);
         tab.FolderSortChanged += UpdateFolderSort;
         tabs.AddPage(tab);
         tabs.SelectedTab = tab;
