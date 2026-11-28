@@ -458,6 +458,7 @@ internal sealed class ExplorerForm : Form
         };
         tab.OpenInNewTabRequested += path => AddTab(new TreeState(path, [path]));
         tab.ToggleFavoriteRequested += ToggleFavorite;
+        tab.EntryRenamed += RefreshContainingFolder;
         tab.FolderSortChanged += UpdateFolderSort;
         tabs.AddPage(tab);
         tabs.SelectedTab = tab;
@@ -515,14 +516,7 @@ internal sealed class ExplorerForm : Form
             return;
         }
 
-        ExplorerTab? existing = tabs.Pages.FirstOrDefault(tab =>
-            string.Equals(tab.CurrentPath, path, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
-        {
-            tabs.SelectedTab = existing;
-            UpdateHeader();
-        }
-        else if (!TryOpenFolderTab(path))
+        if (!TryOpenFolderTab(path))
         {
             ShowFolderOpenError(input, "폴더 경로");
             address.Text = input;
@@ -531,6 +525,15 @@ internal sealed class ExplorerForm : Form
 
     private bool TryOpenFolderTab(string path)
     {
+        ExplorerTab? existing = tabs.Pages.FirstOrDefault(tab =>
+            string.Equals(tab.CurrentPath, path, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            tabs.SelectedTab = existing;
+            UpdateHeader();
+            return true;
+        }
+
         if (!Directory.Exists(path))
             return false;
 

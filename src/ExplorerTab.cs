@@ -27,6 +27,8 @@ internal sealed class ExplorerTab : TabPage
     private readonly DriveOverview driveOverview = new() { Visible = false };
     private readonly ContextMenuStrip folderMenu = new();
     private readonly ToolStripMenuItem toggleFavorite = new();
+    private readonly ToolStripMenuItem newFolder = new("새 폴더");
+    private readonly ToolStripSeparator newFolderSeparator = new();
     private readonly IReadOnlySet<string> favorites;
     private readonly Icon? folderIcon = ShellIcons.LoadFolder();
     private ImageList? entryImages;
@@ -36,6 +38,7 @@ internal sealed class ExplorerTab : TabPage
         View = View.Details,
         BorderStyle = BorderStyle.None,
         HideSelection = false,
+        LabelEdit = true,
         FullRowSelect = true,
         MultiSelect = false,
         AccessibleName = "파일 목록"
@@ -50,10 +53,12 @@ internal sealed class ExplorerTab : TabPage
     private int treeWidth = 245;
     private bool applyingLayout;
     private bool sortingTree;
+    private bool startingRename;
 
     internal event EventHandler? FolderChanged;
     internal event Action<string>? OpenInNewTabRequested;
     internal event Action<string>? ToggleFavoriteRequested;
+    internal event Action<string>? EntryRenamed;
     internal event Action<string, FolderSort>? FolderSortChanged;
     internal string? CurrentPath => tree.SelectedNode?.Tag as string;
     internal string Status { get; private set; } = "드라이브를 선택하세요.";
@@ -131,7 +136,17 @@ internal sealed class ExplorerTab : TabPage
             if (folderMenu.Tag is string path)
                 ToggleFavoriteRequested?.Invoke(Path.TrimEndingDirectorySeparator(path));
         };
-        folderMenu.Items.AddRange([openInNewTab, openInExplorer, new ToolStripSeparator(), toggleFavorite]);
+        newFolder.Click += (_, _) =>
+        {
+            if (!CanSearch || CurrentPath is not { } parentPath || FindForm() is not { } owner)
+                return;
+
+            using var dialog = new NewFolderForm(parentPath, Font);
+            if (dialog.ShowDialog(owner) == DialogResult.OK)
+                RefreshFolder();
+        };
+        folderMenu.Items.AddRange([openInNewTab, openInExplorer, new ToolStripSeparator(), toggleFavorite,
+            newFolderSeparator, newFolder]);
         tree.NodeMouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Right || e.Node is not { Tag: string path } node || node == thisPcNode)
@@ -140,10 +155,10 @@ internal sealed class ExplorerTab : TabPage
             tree.SelectedNode = node;
             ShowFolderMenu(tree, e.Location, path);
         };
-        files.MouseClick += (_, e) =>
+        files.MouseUp += (_, e) =>
         {
-            if (e.Button == MouseButtons.Right && files.HitTest(e.Location).Item?.Tag is DirectoryInfo directory)
-                ShowFolderMenu(files, e.Location, directory.FullName);
+            if (e.Button == MouseButtons.Right && CanSearch)
+                ShowFolderMenu(files, e.Location, (files.HitTest(e.Location).Item?.Tag as DirectoryInfo)?.FullName);
         };
         tree.BeforeExpand += (_, e) =>
         {
@@ -151,15 +166,38 @@ internal sealed class ExplorerTab : TabPage
                 e.Cancel = !TryPopulate(node, updateFiles: false);
         };
         files.ItemActivate += (_, _) => OpenSelectedEntry();
+        files.KeyDown += (_, e) =>
+        {
+            if (e.KeyData != Keys.F2 || files.SelectedItems.Count == 0)
+                return;
+
+            e.SuppressKeyPress = true;
+            startingRename = true;
+            try
+            {
+                files.SelectedItems[0].BeginEdit();
+            }
+            finally
+            {
+                startingRename = false;
+            }
+        };
+        files.BeforeLabelEdit += (_, e) => e.CancelEdit = !startingRename;
+        files.AfterLabelEdit += FinishRename;
         tree.Nodes.Add(thisPcNode);
         LoadDrives();
     }
 
-    private void ShowFolderMenu(Control source, Point location, string path)
+    private void ShowFolderMenu(Control source, Point location, string? path)
     {
         folderMenu.Tag = path;
-        toggleFavorite.Text = favorites.Contains(Path.TrimEndingDirectorySeparator(path))
-            ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
+        bool fromList = source == files;
+        foreach (ToolStripItem item in folderMenu.Items)
+            item.Available = item == newFolder ? fromList : path is not null;
+        newFolderSeparator.Available = fromList && path is not null;
+        if (path is not null)
+            toggleFavorite.Text = favorites.Contains(Path.TrimEndingDirectorySeparator(path))
+                ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
         folderMenu.Show(source, location);
     }
 
@@ -681,6 +719,62 @@ internal sealed class ExplorerTab : TabPage
         node.Nodes.Add(new TreeNode());
         return node;
     }
+
+    private void FinishRename(object? sender, LabelEditEventArgs e)
+    {
+        // The refreshed file list supplies the label after the on-disk rename succeeds.
+        e.CancelEdit = true;
+        if (e.Label is not { } name || e.Item < 0 || e.Item >= files.Items.Count ||
+            files.Items[e.Item].Tag is not FileSystemInfo entry || name == entry.Name)
+            return;
+
+        BeginInvoke(() => RenameEntry(entry, name));
+    }
+
+    private void RenameEntry(FileSystemInfo entry, string name)
+    {
+        if (name.Length == 0 || name.EndsWith('.') || name.EndsWith(' ') ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            ShowRenameError("사용할 수 있는 이름을 입력하세요.");
+            return;
+        }
+
+        string parent = Path.GetDirectoryName(entry.FullName)!;
+        string destination = Path.Combine(parent, name);
+        if (!MoveFileW(ForRename(entry.FullName), ForRename(destination)))
+        {
+            var error = new Win32Exception(Marshal.GetLastWin32Error());
+            ShowRenameError(error.Message);
+            return;
+        }
+
+        EntryRenamed?.Invoke(destination);
+        foreach (ListViewItem item in files.Items)
+        {
+            if (item.Tag is FileSystemInfo updated &&
+                string.Equals(updated.FullName, destination, StringComparison.Ordinal))
+            {
+                item.Selected = item.Focused = true;
+                item.EnsureVisible();
+                break;
+            }
+        }
+    }
+
+    private void ShowRenameError(string message) =>
+        MessageBox.Show(FindForm(), message, "이름 바꾸기", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+    private static string ForRename(string path)
+    {
+        if (path.Length < 260 || path.StartsWith(@"\\?\") || path.StartsWith(@"\\.\"))
+            return path;
+        return path.StartsWith(@"\\") ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MoveFileW(string existingPath, string newPath);
 
     private void OpenSelectedEntry()
     {
