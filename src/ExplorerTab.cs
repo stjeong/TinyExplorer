@@ -957,10 +957,10 @@ internal sealed class ExplorerTab : TabPage
             files.Items[e.Item].Tag is not FileSystemInfo entry || name == entry.Name)
             return;
 
-        BeginInvoke(() => RenameEntry(entry, name));
+        BeginInvoke(() => { _ = RenameEntryAsync(entry, name); });
     }
 
-    private void RenameEntry(FileSystemInfo entry, string name)
+    private async Task RenameEntryAsync(FileSystemInfo entry, string name)
     {
         if (name.Length == 0 || name.EndsWith('.') || name.EndsWith(' ') ||
             name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
@@ -974,7 +974,16 @@ internal sealed class ExplorerTab : TabPage
         if (!MoveFileW(ForRename(entry.FullName), ForRename(destination)))
         {
             var error = new Win32Exception(Marshal.GetLastWin32Error());
-            ShowRenameError(error.Message);
+            string message = error.Message;
+            if (entry is FileInfo && error.NativeErrorCode is 32 or 33)
+            {
+                string[] processes = await Task.Run(() => FileLockProcesses.Find(entry.FullName));
+                message += processes.Length == 0
+                    ? "\n\n파일을 사용 중인 프로세스를 확인할 수 없습니다."
+                    : "\n\n파일을 사용 중인 프로세스\n" + string.Join("\n", processes);
+            }
+            if (!IsDisposed && !Disposing)
+                ShowRenameError(message);
             return;
         }
 
