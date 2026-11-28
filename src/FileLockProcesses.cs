@@ -20,29 +20,32 @@ internal static class FileLockProcesses
         AttributesToSkip = FileAttributes.ReparsePoint
     };
 
-    internal static string[] Find(FileSystemInfo entry)
+    internal static string[] Find(FileSystemInfo entry, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var processes = new Dictionary<uint, string>();
         if (entry is DirectoryInfo directory)
         {
-            AddDirectoryProcesses(directory.FullName, processes);
+            AddDirectoryProcesses(directory.FullName, processes, token);
             try
             {
                 foreach (string child in Directory.EnumerateDirectories(directory.FullName, "*", Descendants))
-                    AddDirectoryProcesses(child, processes);
+                    AddDirectoryProcesses(child, processes, token);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Retain results already found if a directory disappears during enumeration.
             }
         }
-        foreach (ProcessInfo process in FindWithRestartManager(entry))
+        foreach (ProcessInfo process in FindWithRestartManager(entry, token))
             processes.TryAdd(process.Process.Id, Describe(process));
+        token.ThrowIfCancellationRequested();
         return processes.Values.ToArray();
     }
 
-    private static ProcessInfo[] FindWithRestartManager(FileSystemInfo entry)
+    private static ProcessInfo[] FindWithRestartManager(FileSystemInfo entry, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (RmStartSession(out uint session, 0, new StringBuilder(33)) != 0)
             return [];
 
@@ -53,13 +56,17 @@ internal static class FileLockProcesses
                 : [entry.FullName];
             bool registered = false;
             foreach (string[] batch in paths.Chunk(256))
+            {
+                token.ThrowIfCancellationRequested();
                 registered |= RmRegisterResources(session, (uint)batch.Length, batch, 0, 0, 0, 0) == 0;
+            }
             if (!registered)
                 return [];
 
             ProcessInfo[]? processes = null;
             for (int attempt = 0; attempt < 4; attempt++)
             {
+                token.ThrowIfCancellationRequested();
                 uint count = (uint)(processes?.Length ?? 0);
                 int result = RmGetList(session, out uint needed, ref count, processes, out _);
                 if (result == 0)
@@ -81,8 +88,9 @@ internal static class FileLockProcesses
         }
     }
 
-    private static void AddDirectoryProcesses(string path, Dictionary<uint, string> processes)
+    private static void AddDirectoryProcesses(string path, Dictionary<uint, string> processes, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         // A process's working directory is held by an open directory handle, even in an empty folder.
         using SafeFileHandle directory = CreateFileW(path, 0, FileShare.ReadWrite | FileShare.Delete, 0,
             OpenExisting, BackupSemantics, 0);
@@ -91,6 +99,7 @@ internal static class FileLockProcesses
 
         for (int size = 256; size <= 1024 * 1024; size *= 2)
         {
+            token.ThrowIfCancellationRequested();
             nint buffer = Marshal.AllocHGlobal(size);
             try
             {
@@ -107,6 +116,7 @@ internal static class FileLockProcesses
 
                 for (int i = 0; i < count; i++)
                 {
+                    token.ThrowIfCancellationRequested();
                     long id = Marshal.ReadIntPtr(buffer, (i + 1) * IntPtr.Size).ToInt64();
                     if (id > 0 && id <= int.MaxValue && id != Environment.ProcessId && !processes.ContainsKey((uint)id))
                         processes.Add((uint)id, DescribeDirectoryProcess((int)id));

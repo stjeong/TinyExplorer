@@ -1011,7 +1011,7 @@ internal sealed class ExplorerTab : TabPage
             // Renaming a folder with an open descendant can fail with access denied.
             if (error.NativeErrorCode is 5 or 32 or 33)
             {
-                using var dialog = new RenameErrorForm(error.Message, Font, () => FileLockProcesses.Find(entry));
+                using var dialog = new RenameErrorForm(error.Message, Font, token => FileLockProcesses.Find(entry, token));
                 dialog.ShowDialog(FindForm());
             }
             else

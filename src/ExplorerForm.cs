@@ -94,10 +94,10 @@ internal sealed class ExplorerForm : Form
         };
         file.DropDownItems.Add(closeTab);
         file.DropDownItems.Add(new ToolStripSeparator());
-        file.DropDownItems.Add(new ToolStripMenuItem("설정", null, (_, _) => ShowSettings()));
         file.DropDownItems.Add(new ToolStripMenuItem("종료", null, (_, _) => Close()));
         var view = new ToolStripMenuItem("보기");
         view.DropDownItems.Add(new ToolStripMenuItem("새로 고침", null, (_, _) => ActiveTab?.RefreshCurrentView(), Keys.F5));
+        view.DropDownItems.Add(new ToolStripMenuItem("설정", null, (_, _) => ShowSettings()));
         var help = new ToolStripMenuItem("도움말");
         updateItem.Click += async (_, _) => await CheckForUpdateAsync();
         help.DropDownItems.Add(updateItem);
