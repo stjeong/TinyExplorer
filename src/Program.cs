@@ -6,7 +6,11 @@ internal static class Program
     private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        StartupInputMode? inputMode = StartupInputMode.Capture();
         bool newWindow = args.FirstOrDefault() == "--new-window";
-        Application.Run(new ExplorerForm(newWindow, newWindow ? args.ElementAtOrDefault(1) : null));
+        using var form = new ExplorerForm(newWindow, newWindow ? args.ElementAtOrDefault(1) : null);
+        if (inputMode is { } mode)
+            form.Shown += (_, _) => form.ApplyStartupInputMode(mode);
+        Application.Run(form);
     }
 }

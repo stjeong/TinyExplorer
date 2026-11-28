@@ -58,6 +58,7 @@ internal sealed class ExplorerTab : TabPage
     private readonly List<ListViewItem> folderRows = [];
     private CancellationTokenSource? folderLoad;
     private FileSelection? selectionAfterLoad;
+    private bool selectFirstAfterLoad;
     private string searchPattern = "*";
     private string searchTerm = "";
     private readonly Dictionary<string, FolderSort> folderSorts;
@@ -462,6 +463,17 @@ internal sealed class ExplorerTab : TabPage
         ShowLocation(node, selection, refreshOnly: true);
     }
 
+    internal void FocusFileList()
+    {
+        if (!CanSearch || !files.Focus())
+            return;
+
+        if (folderLoad is not null)
+            selectFirstAfterLoad = true;
+        else
+            SelectFirstFileRow();
+    }
+
     internal void ApplyFolderSort(string path)
     {
         if (folderLoad is not null || !string.Equals(CurrentPath, path, StringComparison.OrdinalIgnoreCase))
@@ -670,6 +682,8 @@ internal sealed class ExplorerTab : TabPage
             return;
         }
 
+        if (!refreshOnly)
+            selectFirstAfterLoad = false;
         CancelFolderLoad();
         bool showDrives = node == thisPcNode;
         string path = (string)node.Tag!;
@@ -757,7 +771,12 @@ internal sealed class ExplorerTab : TabPage
             entrySorter.Sort = sort;
             files.ListViewItemSorter = entrySorter;
             ListViewSortHeader.Set(files, sort);
-            if (selection is { } saved)
+            if (selectFirstAfterLoad && files.Focused)
+            {
+                if (files.SelectedItems.Count == 0)
+                    SelectFirstFileRow();
+            }
+            else if (selection is { } saved)
                 SelectFileRow(saved);
             Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개";
             emptyFolder.Visible = folderRows.Count == 0;
@@ -779,6 +798,7 @@ internal sealed class ExplorerTab : TabPage
             {
                 folderLoad = null;
                 selectionAfterLoad = null;
+                selectFirstAfterLoad = false;
                 Text = title;
                 FolderProgressChanged?.Invoke();
             }
@@ -1005,6 +1025,15 @@ internal sealed class ExplorerTab : TabPage
     }
 
     private readonly record struct FileSelection(string Path, int? RowsAbove = null);
+
+    private void SelectFirstFileRow()
+    {
+        if (files.Items.Count == 0 || files.Items[0] is not { } first)
+            return;
+
+        first.Selected = first.Focused = true;
+        first.EnsureVisible();
+    }
 
     private void SelectFileRow(FileSelection selection)
     {

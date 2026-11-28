@@ -122,7 +122,13 @@ internal sealed class ExplorerForm : Form
         status.Items.Add(statusText);
         Controls.AddRange([tabs, status, navigationBar, menu]);
         tabs.SelectedIndexChanged += (_, _) => UpdateHeader();
-        tabs.AddTabRequested += () => AddTab();
+        tabs.AddTabRequested += () =>
+        {
+            if (ActiveTab is { CanSearch: true, CurrentPath: { } path })
+                AddTab(new TreeState(path, [path], DirectRoot: path));
+            else
+                AddTab();
+        };
         tabs.CloseTabRequested += CloseTab;
         tabs.FavoritesRequested += ShowFavoritesMenu;
         tabs.PageContextMenuRequested += ShowTabContextMenu;
@@ -216,6 +222,8 @@ internal sealed class ExplorerForm : Form
         if (!e.Cancel && tabs.PageCount > 0)
             SaveSession();
     }
+
+    internal void ApplyStartupInputMode(StartupInputMode mode) => mode.Apply(address.Handle);
 
     private void ShowAbout()
     {
@@ -707,12 +715,16 @@ internal sealed class ExplorerForm : Form
         watchedTab = tab;
         watchedPath = path;
         folderWatcher.Watch(path, tab is null ? null : tab.RefreshCurrentView);
-        if (switchedTab && path is not null && IsHandleCreated)
+        if (switchedTab && tab is not null && IsHandleCreated)
         {
             BeginInvoke(() =>
             {
-                if (!IsDisposed && tab == ActiveTab && string.Equals(tab?.CurrentPath, path, StringComparison.Ordinal))
-                    tab!.RefreshCurrentView();
+                if (IsDisposed || tab != ActiveTab)
+                    return;
+
+                if (path is not null && string.Equals(tab.CurrentPath, path, StringComparison.Ordinal))
+                    tab.RefreshCurrentView();
+                tab.FocusFileList();
             });
         }
     }
