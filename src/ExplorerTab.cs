@@ -23,8 +23,11 @@ internal sealed class ExplorerTab : TabPage
         AccessibleName = "드라이브 및 폴더"
     };
     private readonly TreeNode thisPcNode = new(ThisPc) { Tag = ThisPc };
+    private TreeNode? directRoot;
     private readonly DriveOverview driveOverview = new() { Visible = false };
     private readonly ContextMenuStrip folderMenu = new();
+    private readonly ToolStripMenuItem toggleFavorite = new();
+    private readonly IReadOnlySet<string> favorites;
     private readonly Icon? folderIcon = ShellIcons.LoadFolder();
     private ImageList? entryImages;
     private readonly ListView files = new()
@@ -50,6 +53,7 @@ internal sealed class ExplorerTab : TabPage
 
     internal event EventHandler? FolderChanged;
     internal event Action<string>? OpenInNewTabRequested;
+    internal event Action<string>? ToggleFavoriteRequested;
     internal event Action<string, FolderSort>? FolderSortChanged;
     internal string? CurrentPath => tree.SelectedNode?.Tag as string;
     internal string Status { get; private set; } = "드라이브를 선택하세요.";
@@ -60,9 +64,10 @@ internal sealed class ExplorerTab : TabPage
         ? files.SelectedItems[0].Tag as FileSystemInfo
         : null;
 
-    internal ExplorerTab(bool hideHiddenItems, Dictionary<string, FolderSort> folderSorts)
+    internal ExplorerTab(bool hideHiddenItems, Dictionary<string, FolderSort> folderSorts, IReadOnlySet<string> favorites)
     {
         this.folderSorts = folderSorts;
+        this.favorites = favorites;
         Text = ThisPc;
         BackColor = ExplorerColors.Surface;
         split.BackColor = ExplorerColors.Border;
@@ -121,7 +126,12 @@ internal sealed class ExplorerTab : TabPage
             if (folderMenu.Tag is string path)
                 OpenInWindowsExplorer(path);
         };
-        folderMenu.Items.AddRange([openInNewTab, openInExplorer]);
+        toggleFavorite.Click += (_, _) =>
+        {
+            if (folderMenu.Tag is string path)
+                ToggleFavoriteRequested?.Invoke(Path.TrimEndingDirectorySeparator(path));
+        };
+        folderMenu.Items.AddRange([openInNewTab, openInExplorer, new ToolStripSeparator(), toggleFavorite]);
         tree.NodeMouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Right || e.Node is not { Tag: string path } node || node == thisPcNode)
@@ -148,6 +158,8 @@ internal sealed class ExplorerTab : TabPage
     private void ShowFolderMenu(Control source, Point location, string path)
     {
         folderMenu.Tag = path;
+        toggleFavorite.Text = favorites.Contains(Path.TrimEndingDirectorySeparator(path))
+            ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
         folderMenu.Show(source, location);
     }
 
@@ -318,7 +330,7 @@ internal sealed class ExplorerTab : TabPage
     {
         string[] expanded = EnumerateTreeNodes().Where(node => node.IsExpanded).Select(node => node.Tag)
             .OfType<string>().ToArray();
-        return new TreeState(CurrentPath, expanded);
+        return new TreeState(CurrentPath, expanded, directRoot?.Tag as string);
     }
 
     private IEnumerable<TreeNode> EnumerateTreeNodes()
@@ -337,6 +349,16 @@ internal sealed class ExplorerTab : TabPage
         tree.BeginUpdate();
         try
         {
+            if (directRoot is null && state.DirectRoot is { } root && Directory.Exists(root))
+            {
+                FindExistingNode(root, out bool listed);
+                if (!listed)
+                {
+                    directRoot = CreateNode(root, root);
+                    tree.Nodes.Add(directRoot);
+                }
+            }
+
             foreach (string path in state.ExpandedPaths ?? [])
             {
                 TreeNode? node = FindExistingNode(path, out bool exactMatch);
@@ -371,8 +393,20 @@ internal sealed class ExplorerTab : TabPage
             return null;
 
         string root = Path.GetPathRoot(path)!;
-        TreeNode? node = DriveNodes.FirstOrDefault(candidate =>
-            string.Equals(candidate.Tag as string, root, StringComparison.OrdinalIgnoreCase));
+        TreeNode? node;
+        if (directRoot?.Tag is string directPath &&
+            (string.Equals(path, directPath, StringComparison.OrdinalIgnoreCase) ||
+             path.StartsWith(Path.EndsInDirectorySeparator(directPath) ? directPath : directPath + Path.DirectorySeparatorChar,
+                 StringComparison.OrdinalIgnoreCase)))
+        {
+            root = directPath;
+            node = directRoot;
+        }
+        else
+        {
+            node = DriveNodes.FirstOrDefault(candidate =>
+                string.Equals(candidate.Tag as string, root, StringComparison.OrdinalIgnoreCase));
+        }
         if (node is null)
             return null;
 
@@ -421,7 +455,8 @@ internal sealed class ExplorerTab : TabPage
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SetWindowTheme(nint window, string? subAppName, string? subIdList);
 
-    private IEnumerable<TreeNode> DriveNodes => tree.Nodes.Cast<TreeNode>().Where(node => node != thisPcNode);
+    private IEnumerable<TreeNode> DriveNodes => tree.Nodes.Cast<TreeNode>()
+        .Where(node => node != thisPcNode && node != directRoot);
 
     private void LoadDrives()
     {

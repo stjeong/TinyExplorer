@@ -4,7 +4,8 @@ namespace TinyExplorer;
 
 internal sealed record ExplorerSession(
     TreeState?[] Tabs, int SelectedIndex, int FontSize = ExplorerForm.DefaultFontSize, bool HideHiddenItems = true,
-    Dictionary<string, FolderSort>? FolderSorts = null, DateOnly? LastFolderSortCleanup = null)
+    Dictionary<string, FolderSort>? FolderSorts = null, DateOnly? LastFolderSortCleanup = null,
+    WindowPosition? WindowPosition = null, string[]? Favorites = null)
 {
     internal static string StoragePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -84,4 +85,6 @@ internal sealed record ExplorerSession(
     }
 }
 
-internal sealed record TreeState(string? SelectedPath, string[] ExpandedPaths);
+internal sealed record TreeState(string? SelectedPath, string[] ExpandedPaths, string? DirectRoot = null);
+
+internal sealed record WindowPosition(int X, int Y);

@@ -7,15 +7,17 @@ internal sealed class ExplorerTabs : TabControl
     private const int LeftButtonDown = 0x0201;
     private const int LeftButtonUp = 0x0202;
     private const int CaptureChanged = 0x0215;
-    private readonly TabPage newTab = new("+") { AccessibleName = "새 탭" };
-    private TabPage? hoveredButton;
-    private TabPage? pressedButton;
+    private readonly TabPage newTab = new("+    ★ (0)") { AccessibleName = "새 탭, 즐겨 찾기 0개" };
+    private TabButton? hoveredButton;
+    private TabButton? pressedButton;
+    private int favoriteCount;
     private int dpi = 96;
 
     internal IEnumerable<ExplorerTab> Pages => TabPages.OfType<ExplorerTab>();
     internal int PageCount => TabCount - 1;
     internal event Action? AddTabRequested;
     internal event Action<ExplorerTab>? CloseTabRequested;
+    internal event Action<Point>? FavoritesRequested;
 
     internal ExplorerTabs()
     {
@@ -26,6 +28,15 @@ internal sealed class ExplorerTabs : TabControl
     }
 
     internal void AddPage(ExplorerTab page) => TabPages.Insert(PageCount, page);
+
+    internal void SetFavoriteCount(int count)
+    {
+        favoriteCount = count;
+        // The native tab control measures this label to reserve room for both drawn buttons.
+        newTab.Text = $"+    ★ ({count})";
+        newTab.AccessibleName = $"새 탭, 즐겨 찾기 {count}개";
+        Invalidate();
+    }
 
     internal void ApplyDpi(int newDpi, int fontSize)
     {
@@ -68,6 +79,7 @@ internal sealed class ExplorerTabs : TabControl
         if (page == newTab)
         {
             DrawButton(graphics, page, button, plus: true);
+            DrawFavoritesButton(graphics, GetFavoritesBounds(bounds));
             return;
         }
 
@@ -139,10 +151,18 @@ internal sealed class ExplorerTabs : TabControl
             pressedButton = null;
             Capture = false;
             Invalidate();
-            if (activate && pressed == newTab)
-                AddTabRequested?.Invoke();
-            else if (activate && pressed is ExplorerTab page)
-                CloseTabRequested?.Invoke(page);
+            if (activate)
+            {
+                if (pressed.Favorites)
+                {
+                    Rectangle bounds = GetFavoritesBounds(GetTabRect(PageCount));
+                    FavoritesRequested?.Invoke(new Point(bounds.Left, bounds.Bottom));
+                }
+                else if (pressed.Page == newTab)
+                    AddTabRequested?.Invoke();
+                else if (pressed.Page is ExplorerTab page)
+                    CloseTabRequested?.Invoke(page);
+            }
             return;
         }
 
@@ -166,37 +186,49 @@ internal sealed class ExplorerTabs : TabControl
         return new Rectangle(x, bounds.Top + (bounds.Height - size) / 2, size, size);
     }
 
-    private TabPage? HitButton(Point location)
+    private Rectangle GetFavoritesBounds(Rectangle bounds)
+    {
+        Rectangle plus = GetButtonBounds(newTab, bounds);
+        int left = plus.Right + Px(4);
+        return Rectangle.FromLTRB(left, plus.Top, Math.Max(left, bounds.Right - Px(4)), plus.Bottom);
+    }
+
+    private TabButton? HitButton(Point location)
     {
         for (int i = 0; i < TabCount; i++)
         {
             var page = TabPages[i];
             Rectangle bounds = GetTabRect(i);
-            if (bounds.Contains(location) && GetButtonBounds(page, bounds).Contains(location))
-                return page;
+            if (!bounds.Contains(location))
+                continue;
+            if (GetButtonBounds(page, bounds).Contains(location))
+                return new TabButton(page);
+            if (page == newTab && GetFavoritesBounds(bounds).Contains(location))
+                return new TabButton(page, Favorites: true);
         }
         return null;
     }
 
-    private void SetHoveredButton(TabPage? page)
+    private void SetHoveredButton(TabButton? button)
     {
-        if (page == hoveredButton)
+        if (button == hoveredButton)
             return;
-        hoveredButton = page;
+        hoveredButton = button;
         Invalidate();
     }
 
     private void DrawButton(Graphics graphics, TabPage page, Rectangle button, bool plus)
     {
-        bool hovered = hoveredButton == page;
+        var action = new TabButton(page);
+        bool hovered = hoveredButton == action;
         if (hovered)
         {
-            using var highlight = new SolidBrush(pressedButton == page ? SystemColors.Highlight : ExplorerColors.Selection);
+            using var highlight = new SolidBrush(pressedButton == action ? SystemColors.Highlight : ExplorerColors.Selection);
             graphics.FillEllipse(highlight, button);
         }
 
         Color glyphColor = hovered
-            ? pressedButton == page ? SystemColors.HighlightText : ExplorerColors.SelectionText
+            ? pressedButton == action ? SystemColors.HighlightText : ExplorerColors.SelectionText
             : ExplorerColors.Text;
         using var pen = new Pen(glyphColor, Math.Max(1, Px(1)))
         {
@@ -217,4 +249,43 @@ internal sealed class ExplorerTabs : TabControl
             graphics.DrawLine(pen, x - radius, y + radius, x + radius, y - radius);
         }
     }
+
+    private void DrawFavoritesButton(Graphics graphics, Rectangle bounds)
+    {
+        var action = new TabButton(newTab, Favorites: true);
+        bool pressed = pressedButton == action && hoveredButton == action;
+        bool hovered = hoveredButton == action;
+        if (hovered)
+        {
+            using var background = new SolidBrush(pressed ? SystemColors.Highlight : ExplorerColors.Selection);
+            graphics.FillRectangle(background, bounds);
+        }
+
+        Color textColor = pressed ? SystemColors.HighlightText : hovered ? ExplorerColors.SelectionText : ExplorerColors.Text;
+        Color starColor = favoriteCount > 0 && !SystemInformation.HighContrast && !pressed
+            ? Color.FromArgb(163, 102, 12) : textColor;
+        int radius = Px(8);
+        int centerX = bounds.Left + Px(12);
+        int centerY = bounds.Top + bounds.Height / 2;
+        var points = new PointF[10];
+        for (int i = 0; i < points.Length; i++)
+        {
+            double angle = -Math.PI / 2 + i * Math.PI / 5;
+            double distance = (i % 2 == 0 ? 1.0 : 0.46) * radius;
+            points[i] = new PointF(centerX + (float)(Math.Cos(angle) * distance),
+                centerY + (float)(Math.Sin(angle) * distance));
+        }
+        if (favoriteCount > 0)
+        {
+            using var fill = new SolidBrush(starColor);
+            graphics.FillPolygon(fill, points);
+        }
+        using var outline = new Pen(starColor, Math.Max(1, Px(1))) { LineJoin = LineJoin.Round };
+        graphics.DrawPolygon(outline, points);
+        var countBounds = Rectangle.FromLTRB(centerX + radius + Px(4), bounds.Top, bounds.Right, bounds.Bottom);
+        TextRenderer.DrawText(graphics, $"({favoriteCount})", Font, countBounds, textColor,
+            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+    }
+
+    private readonly record struct TabButton(TabPage Page, bool Favorites = false);
 }

@@ -10,8 +10,10 @@ internal sealed class ExplorerForm : Form
     internal const int MinimumFontSize = 9;
     internal const int MaximumFontSize = 24;
     private readonly ExplorerTabs tabs = new();
+    private readonly ContextMenuStrip favoritesMenu = new();
+    private readonly HashSet<string> favorites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon windowIcon = new(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
-    private readonly TextBox address = new() { ReadOnly = true, AccessibleName = "현재 경로" };
+    private readonly TextBox address = new() { AccessibleName = "폴더 경로" };
     private readonly MenuStrip menu = new();
     private readonly TextBox fileFilter = new()
     {
@@ -72,10 +74,11 @@ internal sealed class ExplorerForm : Form
         file.DropDownItems.Add(new ToolStripSeparator());
         updateItem.Click += async (_, _) => await CheckForUpdateAsync();
         file.DropDownItems.Add(updateItem);
+        file.DropDownItems.Add(new ToolStripMenuItem("설정", null, (_, _) => ShowSettings()));
         file.DropDownItems.Add(new ToolStripMenuItem("종료", null, (_, _) => Close()));
         var view = new ToolStripMenuItem("보기");
         view.DropDownItems.Add(new ToolStripMenuItem("새로 고침", null, (_, _) => ActiveTab?.RefreshFolder(), Keys.F5));
-        menu.Items.AddRange([file, view, new ToolStripMenuItem("설정", null, (_, _) => ShowSettings())]);
+        menu.Items.AddRange([file, view]);
 
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
@@ -97,6 +100,7 @@ internal sealed class ExplorerForm : Form
         tabs.SelectedIndexChanged += (_, _) => UpdateHeader();
         tabs.AddTabRequested += () => AddTab();
         tabs.CloseTabRequested += CloseTab;
+        tabs.FavoritesRequested += ShowFavoritesMenu;
     }
 
     private static TableLayoutPanel CreateField(TextBox input)
@@ -125,6 +129,12 @@ internal sealed class ExplorerForm : Form
     protected override void OnLoad(EventArgs e)
     {
         var session = ExplorerSession.Read(statePath);
+        foreach (string path in session?.Favorites ?? [])
+        {
+            if (!string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path))
+                favorites.Add(Path.TrimEndingDirectorySeparator(path));
+        }
+        tabs.SetFavoriteCount(favorites.Count);
         if (session?.FolderSorts is { } savedSorts)
         {
             foreach (var (path, sort) in savedSorts)
@@ -138,6 +148,14 @@ internal sealed class ExplorerForm : Form
         int savedFontSize = session?.FontSize ?? DefaultFontSize;
         SetExplorerFont(savedFontSize is >= MinimumFontSize and <= MaximumFontSize ? savedFontSize : DefaultFontSize);
         ClientSize = new Size(ScalePixels(1000, DeviceDpi), ScalePixels(625, DeviceDpi));
+        if (session?.WindowPosition is { } position)
+        {
+            var location = new Point(position.X, position.Y);
+            // Leave the default centered placement if the saved title bar is no longer reachable.
+            var titleBar = new Rectangle(location, new Size(ScalePixels(120, DeviceDpi), ScalePixels(32, DeviceDpi)));
+            if (Screen.AllScreens.Any(screen => screen.WorkingArea.Contains(titleBar)))
+                Location = location;
+        }
         if (session is { Tabs.Length: > 0 })
         {
             foreach (TreeState? state in session.Tabs)
@@ -236,7 +254,10 @@ internal sealed class ExplorerForm : Form
     private void SaveSession()
     {
         var states = tabs.Pages.Select(tab => tab.CaptureTreeState()).ToArray();
-        new ExplorerSession(states, tabs.SelectedIndex, fontSize, hideHiddenItems, folderSorts, lastFolderSortCleanup)
+        Point location = WindowState == FormWindowState.Normal ? Location : RestoreBounds.Location;
+        var position = new WindowPosition(location.X, location.Y);
+        new ExplorerSession(states, tabs.SelectedIndex, fontSize, hideHiddenItems, folderSorts, lastFolderSortCleanup,
+            position, [.. favorites])
             .Save(statePath);
     }
 
@@ -258,7 +279,10 @@ internal sealed class ExplorerForm : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             folderSortCleanupTimer.Dispose();
+            favoritesMenu.Dispose();
+        }
         base.Dispose(disposing);
         if (disposing)
         {
@@ -307,6 +331,12 @@ internal sealed class ExplorerForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.Enter && address.Focused)
+        {
+            OpenAddress();
+            return true;
+        }
+
         if (keyData == (Keys.Alt | Keys.Up) && ActiveTab?.CanSearch == true)
         {
             ActiveTab.GoUp();
@@ -396,6 +426,7 @@ internal sealed class ExplorerForm : Form
     {
         menu.Font = Font;
         status.Font = Font;
+        favoritesMenu.Font = Font;
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
@@ -417,18 +448,105 @@ internal sealed class ExplorerForm : Form
         navigationBar.PerformLayout();
     }
 
-    private void AddTab(TreeState? state = null)
+    private ExplorerTab AddTab(TreeState? state = null)
     {
-        var tab = new ExplorerTab(hideHiddenItems, folderSorts);
-        tab.FolderChanged += (_, _) => UpdateHeader();
+        var tab = new ExplorerTab(hideHiddenItems, folderSorts, favorites);
+        tab.FolderChanged += (_, _) =>
+        {
+            if (tab == ActiveTab)
+                UpdateHeader();
+        };
         tab.OpenInNewTabRequested += path => AddTab(new TreeState(path, [path]));
+        tab.ToggleFavoriteRequested += ToggleFavorite;
         tab.FolderSortChanged += UpdateFolderSort;
         tabs.AddPage(tab);
         tabs.SelectedTab = tab;
         tab.ApplyDpi(DeviceDpi, fontSize);
         tab.RestoreTreeState(state ?? new TreeState(null, []));
         UpdateHeader();
+        return tab;
     }
+
+    private void ToggleFavorite(string path)
+    {
+        if (!favorites.Add(path))
+            favorites.Remove(path);
+        tabs.SetFavoriteCount(favorites.Count);
+        SaveSession();
+    }
+
+    private void ShowFavoritesMenu(Point location)
+    {
+        while (favoritesMenu.Items.Count > 0)
+            favoritesMenu.Items[0].Dispose();
+
+        foreach (string path in favorites.Order(StringComparer.OrdinalIgnoreCase))
+        {
+            var item = new ToolStripMenuItem(path.Replace("&", "&&"));
+            item.Click += (_, _) => OpenFavorite(path);
+            favoritesMenu.Items.Add(item);
+        }
+        if (favoritesMenu.Items.Count == 0)
+            favoritesMenu.Items.Add(new ToolStripMenuItem("등록된 즐겨 찾기가 없습니다.") { Enabled = false });
+        favoritesMenu.Show(tabs, location);
+    }
+
+    private void OpenFavorite(string path)
+    {
+        if (!TryOpenFolderTab(path))
+            ShowFolderOpenError(path, "즐겨 찾기");
+    }
+
+    private void OpenAddress()
+    {
+        string input = address.Text.Trim();
+        string? path = null;
+        try
+        {
+            if (Path.IsPathFullyQualified(input))
+                path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(input));
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { }
+
+        if (path is null)
+        {
+            MessageBox.Show(this, "전체 폴더 경로를 입력하세요.", "폴더 경로",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        ExplorerTab? existing = tabs.Pages.FirstOrDefault(tab =>
+            string.Equals(tab.CurrentPath, path, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            tabs.SelectedTab = existing;
+            UpdateHeader();
+        }
+        else if (!TryOpenFolderTab(path))
+        {
+            ShowFolderOpenError(input, "폴더 경로");
+            address.Text = input;
+        }
+    }
+
+    private bool TryOpenFolderTab(string path)
+    {
+        if (!Directory.Exists(path))
+            return false;
+
+        ExplorerTab? previous = ActiveTab;
+        ExplorerTab tab = AddTab(new TreeState(path, [path], DirectRoot: path));
+        if (string.Equals(tab.CurrentPath, path, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (previous is not null)
+            tabs.SelectedTab = previous;
+        CloseTab(tab);
+        return false;
+    }
+
+    private void ShowFolderOpenError(string path, string title) =>
+        MessageBox.Show(this, $"폴더를 열 수 없습니다.\n{path}", title, MessageBoxButtons.OK, MessageBoxIcon.Information);
 
     private void UpdateFolderSort(string path, FolderSort sort)
     {
