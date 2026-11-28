@@ -13,6 +13,7 @@ internal sealed class ExplorerTab : TabPage
     private const string FolderImageKey = "folder";
     private const string ThisPc = "This PC";
     private const int FolderBatchSize = 200;
+    private static readonly string[] FileSizeUnits = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
     private readonly EnumerationOptions enumeration = new();
     private readonly SplitContainer split = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
     private readonly TreeView tree = new()
@@ -30,6 +31,7 @@ internal sealed class ExplorerTab : TabPage
     private readonly ContextMenuStrip folderMenu = new();
     private readonly ToolStripMenuItem toggleFavorite = new();
     private readonly ToolStripMenuItem newFolder = new("새 폴더");
+    private readonly ToolStripMenuItem openWith = new("Open with");
     private readonly ToolStripSeparator newFolderSeparator = new();
     private readonly IReadOnlySet<string> favorites;
     private readonly Icon? folderIcon = ShellIcons.LoadFolder();
@@ -62,7 +64,6 @@ internal sealed class ExplorerTab : TabPage
     private int fontSize = ExplorerForm.DefaultFontSize;
     private int treeWidth = 245;
     private bool applyingLayout;
-    private bool sortingTree;
     private bool startingRename;
 
     internal event EventHandler? FolderChanged;
@@ -92,7 +93,11 @@ internal sealed class ExplorerTab : TabPage
         split.Panel2.BackColor = files.BackColor = ExplorerColors.Surface;
         tree.ForeColor = files.ForeColor = ExplorerColors.Text;
         tree.HandleCreated += (_, _) => ApplyExplorerTheme(tree);
-        files.HandleCreated += (_, _) => ApplyExplorerTheme(files);
+        files.HandleCreated += (_, _) =>
+        {
+            ApplyExplorerTheme(files);
+            ListViewSortHeader.Set(files, files.ListViewItemSorter is null ? null : entrySorter.Sort);
+        };
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
         files.Columns.Add("이름");
         files.Columns.Add("크기", 100, HorizontalAlignment.Right);
@@ -103,7 +108,7 @@ internal sealed class ExplorerTab : TabPage
             if (CurrentPath is { } path && path != ThisPc)
                 FolderSortChanged?.Invoke(path, GetSort(path).SelectColumn((EntryColumn)e.Column));
         };
-        tree.TreeViewNodeSorter = new FolderNodeSorter(folderSorts);
+        tree.TreeViewNodeSorter = new FolderNodeSorter();
 
         split.Panel1.Controls.Add(tree);
         split.Panel2.Controls.Add(files);
@@ -127,7 +132,7 @@ internal sealed class ExplorerTab : TabPage
 
         tree.AfterSelect += (_, e) =>
         {
-            if (!sortingTree && e.Node is { Tag: string } node)
+            if (e.Node is { Tag: string } node)
                 ShowLocation(node);
         };
         tree.MouseDown += (_, e) =>
@@ -172,7 +177,7 @@ internal sealed class ExplorerTab : TabPage
                 RefreshFolder();
         };
         folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, new ToolStripSeparator(), toggleFavorite,
-            newFolderSeparator, newFolder]);
+            openWith, newFolderSeparator, newFolder]);
         tree.NodeMouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Right || e.Node is not { Tag: string path } node || node == thisPcNode)
@@ -184,7 +189,10 @@ internal sealed class ExplorerTab : TabPage
         files.MouseUp += (_, e) =>
         {
             if (e.Button == MouseButtons.Right && CanSearch)
-                ShowFolderMenu(files, e.Location, (files.HitTest(e.Location).Item?.Tag as DirectoryInfo)?.FullName);
+            {
+                object? entry = files.HitTest(e.Location).Item?.Tag;
+                ShowFolderMenu(files, e.Location, (entry as DirectoryInfo)?.FullName, entry as FileInfo);
+            }
         };
         tree.BeforeExpand += (_, e) =>
         {
@@ -215,17 +223,60 @@ internal sealed class ExplorerTab : TabPage
         LoadDrives();
     }
 
-    private void ShowFolderMenu(Control source, Point location, string? path)
+    private void ShowFolderMenu(Control source, Point location, string? path, FileInfo? file = null)
     {
         folderMenu.Tag = path;
         bool fromList = source == files;
         foreach (ToolStripItem item in folderMenu.Items)
             item.Available = item == newFolder ? fromList : path is not null;
-        newFolderSeparator.Available = fromList && path is not null;
+        openWith.Available = file is not null;
+        newFolderSeparator.Available = fromList && (path is not null || file is not null);
+        PopulateOpenWith(file);
         if (path is not null)
             toggleFavorite.Text = favorites.Contains(Path.TrimEndingDirectorySeparator(path))
                 ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
         folderMenu.Show(source, location);
+    }
+
+    private void PopulateOpenWith(FileInfo? file)
+    {
+        while (openWith.DropDownItems.Count > 0)
+            openWith.DropDownItems[0].Dispose();
+        if (file is null)
+            return;
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var app in ShellOpenWith.GetRecommended(file.Extension))
+        {
+            if (!names.Add(app.Name))
+            {
+                app.Dispose();
+                continue;
+            }
+            var item = new ToolStripMenuItem(app.Name.Replace("&", "&&"));
+            item.Click += (_, _) => OpenWith(() => app.Open(file.FullName));
+            item.Disposed += (_, _) => app.Dispose();
+            openWith.DropDownItems.Add(item);
+        }
+
+        if (openWith.DropDownItems.Count == 0)
+        {
+            var chooser = new ToolStripMenuItem("Choose another app");
+            chooser.Click += (_, _) => OpenWith(() => ShellOpenWith.ChooseApp(file.FullName, FindForm()?.Handle ?? Handle));
+            openWith.DropDownItems.Add(chooser);
+        }
+    }
+
+    private void OpenWith(Action open)
+    {
+        try
+        {
+            open();
+        }
+        catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(FindForm(), ex.Message, "Open with", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void OpenInWindowsExplorer(string path)
@@ -286,6 +337,7 @@ internal sealed class ExplorerTab : TabPage
         files.Columns[0].Width = ColumnWidth(300);
         files.Columns[1].Width = ColumnWidth(100);
         files.Columns[2].Width = ColumnWidth(185);
+        ListViewSortHeader.Set(files, files.ListViewItemSorter is null ? null : entrySorter.Sort);
     }
 
     protected override void Dispose(bool disposing)
@@ -376,39 +428,12 @@ internal sealed class ExplorerTab : TabPage
 
     internal void ApplyFolderSort(string path)
     {
-        if (folderLoad is not null && string.Equals(CurrentPath, path, StringComparison.OrdinalIgnoreCase))
+        if (folderLoad is not null || !string.Equals(CurrentPath, path, StringComparison.OrdinalIgnoreCase))
             return;
 
-        var nodes = EnumerateTreeNodes().ToArray();
-        if (nodes.Any(node => node.Nodes.Count > 1 &&
-                string.Equals(node.Tag as string, path, StringComparison.OrdinalIgnoreCase)))
-        {
-            TreeNode? selected = tree.SelectedNode;
-            TreeNode? top = tree.TopNode;
-            var expanded = nodes.Where(node => node.IsExpanded).ToArray();
-            tree.BeginUpdate();
-            sortingTree = true;
-            try
-            {
-                tree.Sort();
-                foreach (TreeNode node in expanded)
-                    node.Expand();
-                tree.SelectedNode = selected;
-                if (top is not null)
-                    tree.TopNode = top;
-            }
-            finally
-            {
-                sortingTree = false;
-                tree.EndUpdate();
-            }
-        }
-
-        if (string.Equals(CurrentPath, path, StringComparison.OrdinalIgnoreCase))
-        {
-            entrySorter.Sort = GetSort(path);
-            files.Sort();
-        }
+        entrySorter.Sort = GetSort(path);
+        files.Sort();
+        ListViewSortHeader.Set(files, entrySorter.Sort);
     }
 
     private FolderSort GetSort(string path) => folderSorts.GetValueOrDefault(path, FolderSort.Default);
@@ -645,6 +670,7 @@ internal sealed class ExplorerTab : TabPage
         string title = Text;
         Text = $"{title} ⌛";
         files.ListViewItemSorter = null;
+        ListViewSortHeader.Set(files, null);
         ClearFileRows();
         Status = "폴더를 읽는 중…";
         FolderChanged?.Invoke(this, EventArgs.Empty);
@@ -666,7 +692,7 @@ internal sealed class ExplorerTab : TabPage
                     if (entry is DirectoryInfo folder)
                         folders.Add(folder);
                     rows[index] = new ListViewItem(
-                        [entry.Name, file?.Length.ToString("N0") ?? "", entry.LastWriteTime.ToString("g")],
+                        [entry.Name, file is null ? "" : FormatFileSize(file.Length), entry.LastWriteTime.ToString("g")],
                         file is null ? FolderImageKey : "file" + file.Extension) { Tag = entry };
                 }
                 folderRows.AddRange(rows);
@@ -679,13 +705,13 @@ internal sealed class ExplorerTab : TabPage
 
             token.ThrowIfCancellationRequested();
             FolderSort sort = GetSort(path);
-            folders.Sort(sort.Compare);
             ReplaceTreeChildren(node, folders);
             entrySorter.Sort = sort;
             files.ListViewItemSorter = entrySorter;
+            ListViewSortHeader.Set(files, sort);
             if (selectPath is not null)
                 SelectFileRow(selectPath);
-            Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개  |  크기 단위 B";
+            Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개";
             emptyFolder.Visible = folderRows.Count == 0;
             PositionEmptyFolderMessage();
         }
@@ -708,6 +734,17 @@ internal sealed class ExplorerTab : TabPage
                 FolderProgressChanged?.Invoke();
             }
         }
+    }
+
+    private static string FormatFileSize(long bytes)
+    {
+        int unit = 0;
+        while (bytes >= 1000 && unit < FileSizeUnits.Length - 1)
+        {
+            bytes /= 1000;
+            unit++;
+        }
+        return $"{bytes}{FileSizeUnits[unit]}";
     }
 
     private static async Task ReadFolderBatchesAsync(string path, FileAttributes attributesToSkip,
@@ -748,7 +785,6 @@ internal sealed class ExplorerTab : TabPage
             bool hideDotNames = (enumeration.AttributesToSkip & FileAttributes.Hidden) != 0;
             var directories = new DirectoryInfo(path).EnumerateDirectories("*", enumeration)
                 .Where(directory => !hideDotNames || !directory.Name.StartsWith('.')).ToList();
-            directories.Sort(GetSort(path).Compare);
             ReplaceTreeChildren(node, directories);
             return true;
         }
@@ -760,25 +796,18 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    private void ReplaceTreeChildren(TreeNode node, IReadOnlyList<DirectoryInfo> directories)
+    private void ReplaceTreeChildren(TreeNode node, List<DirectoryInfo> directories)
     {
         // Reuse existing nodes so revisiting a folder preserves expanded branches.
         var existing = node.Nodes.Cast<TreeNode>()
             .Where(child => child.Tag is string)
             .ToDictionary(child => (string)child.Tag!, StringComparer.Ordinal);
         var children = new TreeNode[directories.Count];
+        directories.Sort((left, right) => FolderSort.CompareNames(left.Name, right.Name));
         for (int index = 0; index < directories.Count; index++)
         {
             DirectoryInfo directory = directories[index];
-            if (existing.GetValueOrDefault(directory.FullName) is FolderNode child)
-            {
-                child.Directory = directory;
-                children[index] = child;
-            }
-            else
-            {
-                children[index] = CreateFolderNode(directory);
-            }
+            children[index] = existing.GetValueOrDefault(directory.FullName) ?? CreateNode(directory.Name, directory.FullName);
         }
         if (node.Nodes.Cast<TreeNode>().SequenceEqual(children))
             return;
@@ -858,21 +887,10 @@ internal sealed class ExplorerTab : TabPage
                 : 0;
     }
 
-    private sealed class FolderNode(DirectoryInfo directory) : TreeNode(directory.Name)
-    {
-        internal DirectoryInfo Directory { get; set; } = directory;
-    }
-
-    private sealed class FolderNodeSorter(Dictionary<string, FolderSort> sorts) : System.Collections.IComparer
+    private sealed class FolderNodeSorter : System.Collections.IComparer
     {
         public int Compare(object? x, object? y)
         {
-            if (x is FolderNode left && y is FolderNode right)
-            {
-                string path = left.Parent?.Tag as string ?? Path.GetDirectoryName(left.Directory.FullName)!;
-                return sorts.GetValueOrDefault(path, FolderSort.Default).Compare(left.Directory, right.Directory);
-            }
-
             if (x is not TreeNode first || y is not TreeNode second)
                 return 0;
 
@@ -885,13 +903,6 @@ internal sealed class ExplorerTab : TabPage
     private static TreeNode CreateNode(string name, string path)
     {
         var node = new TreeNode(name) { Tag = path };
-        node.Nodes.Add(new TreeNode());
-        return node;
-    }
-
-    private static FolderNode CreateFolderNode(DirectoryInfo directory)
-    {
-        var node = new FolderNode(directory) { Tag = directory.FullName };
         node.Nodes.Add(new TreeNode());
         return node;
     }
@@ -967,7 +978,7 @@ internal sealed class ExplorerTab : TabPage
                 string.Equals(child.Tag as string, directory.FullName, StringComparison.Ordinal));
             if (node is null && folderLoad is not null)
             {
-                node = CreateFolderNode(directory);
+                node = CreateNode(directory.Name, directory.FullName);
                 parent.Nodes.Add(node);
             }
 

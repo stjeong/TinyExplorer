@@ -9,7 +9,7 @@ internal enum EntryColumn
 
 internal readonly record struct FolderSort(EntryColumn Column, bool Descending)
 {
-    internal static FolderSort Default => new(EntryColumn.Modified, true);
+    internal static FolderSort Default => new(EntryColumn.Name, false);
 
     internal FolderSort SelectColumn(EntryColumn selected) =>
         new(selected, selected == Column ? !Descending : selected == EntryColumn.Modified);
