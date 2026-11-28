@@ -3,6 +3,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net9.0-windows</TargetFramework>
+    <Version>1.0.0</Version>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
@@ -12,6 +13,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="TinyExplorer.Assets.TinyExplorer.ico" />
+    <EmbeddedResource Include="InstallUpdate.ps1" LogicalName="TinyExplorer.InstallUpdate.ps1" />
   </ItemGroup>
 
 </Project>

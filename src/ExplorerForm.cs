@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 namespace TinyExplorer;
 
@@ -9,11 +11,10 @@ internal sealed class ExplorerForm : Form
     internal const int MaximumFontSize = 24;
     private readonly ExplorerTabs tabs = new();
     private readonly Icon windowIcon = new(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
-    private readonly TextBox address = new() { Anchor = AnchorStyles.Left | AnchorStyles.Right, ReadOnly = true, AccessibleName = "현재 경로" };
+    private readonly TextBox address = new() { ReadOnly = true, AccessibleName = "현재 경로" };
     private readonly MenuStrip menu = new();
     private readonly TextBox fileFilter = new()
     {
-        Anchor = AnchorStyles.Left | AnchorStyles.Right,
         Text = "*.*",
         PlaceholderText = "필터 조건 (*.*)",
         AccessibleName = "파일 필터 조건",
@@ -21,15 +22,18 @@ internal sealed class ExplorerForm : Form
     };
     private readonly TextBox fileSearch = new()
     {
-        Anchor = AnchorStyles.Left | AnchorStyles.Right,
-        PlaceholderText = "검색어",
+        PlaceholderText = "파일 이름 검색",
         AccessibleName = "파일 이름 검색",
         Enabled = false
     };
     private readonly StatusStrip status = new();
     private readonly TableLayoutPanel navigationBar = new() { Dock = DockStyle.Top, AutoSize = true };
     private readonly Label addressLabel = new() { Text = "경로", AutoSize = true, Anchor = AnchorStyles.Left };
+    private readonly TableLayoutPanel addressField;
+    private readonly TableLayoutPanel filterField;
+    private readonly TableLayoutPanel searchField;
     private readonly ToolStripMenuItem closeTab = new("탭 닫기");
+    private readonly ToolStripMenuItem updateItem = new("최신 버전 업데이트");
     private readonly ToolStripStatusLabel statusText = new();
     private readonly string statePath = ExplorerSession.StoragePath;
     private readonly Stack<RecycledEntry> deletedEntries = new();
@@ -40,15 +44,21 @@ internal sealed class ExplorerForm : Form
     private int fontSize = DefaultFontSize;
     private bool hideHiddenItems = true;
     private bool changingFiles;
+    private bool updating;
     private ExplorerTab? ActiveTab => tabs.SelectedTab as ExplorerTab;
 
     public ExplorerForm()
     {
-        Text = "TinyExplorer";
+        Text = $"TinyExplorer v{Application.ProductVersion.Split('+', 2)[0]}";
         Icon = windowIcon;
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
         MainMenuStrip = menu;
+        BackColor = ExplorerColors.Chrome;
+        ForeColor = ExplorerColors.Text;
+        menu.BackColor = status.BackColor = ExplorerColors.Chrome;
+        status.SizingGrip = false;
+        navigationBar.BackColor = ExplorerColors.Chrome;
 
         var file = new ToolStripMenuItem("파일");
         file.DropDownItems.Add(new ToolStripMenuItem("새 탭", null, (_, _) => AddTab(), Keys.Control | Keys.T));
@@ -59,19 +69,26 @@ internal sealed class ExplorerForm : Form
                 CloseTab(tab);
         };
         file.DropDownItems.Add(closeTab);
+        file.DropDownItems.Add(new ToolStripSeparator());
+        updateItem.Click += async (_, _) => await CheckForUpdateAsync();
+        file.DropDownItems.Add(updateItem);
         file.DropDownItems.Add(new ToolStripMenuItem("종료", null, (_, _) => Close()));
         var view = new ToolStripMenuItem("보기");
         view.DropDownItems.Add(new ToolStripMenuItem("새로 고침", null, (_, _) => ActiveTab?.RefreshFolder(), Keys.F5));
         menu.Items.AddRange([file, view, new ToolStripMenuItem("설정", null, (_, _) => ShowSettings())]);
 
-        navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
-        navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
-        navigationBar.Controls.Add(fileFilter, 0, 0);
-        navigationBar.Controls.Add(fileSearch, 1, 0);
-        navigationBar.Controls.Add(addressLabel, 2, 0);
-        navigationBar.Controls.Add(address, 3, 0);
+        navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
+        navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+        navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
+        navigationBar.RowStyles.Add(new RowStyle(SizeType.Absolute));
+        addressField = CreateField(address);
+        filterField = CreateField(fileFilter);
+        searchField = CreateField(fileSearch);
+        navigationBar.Controls.Add(addressLabel, 0, 0);
+        navigationBar.Controls.Add(addressField, 1, 0);
+        navigationBar.Controls.Add(filterField, 2, 0);
+        navigationBar.Controls.Add(searchField, 3, 0);
         fileFilter.TextChanged += (_, _) => UpdateSearchResults();
         fileSearch.TextChanged += (_, _) => UpdateSearchResults();
 
@@ -80,6 +97,29 @@ internal sealed class ExplorerForm : Form
         tabs.SelectedIndexChanged += (_, _) => UpdateHeader();
         tabs.AddTabRequested += () => AddTab();
         tabs.CloseTabRequested += CloseTab;
+    }
+
+    private static TableLayoutPanel CreateField(TextBox input)
+    {
+        var field = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1, RowCount = 1, BackColor = ExplorerColors.Surface
+        };
+        field.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        field.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        input.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        input.AutoSize = false;
+        input.BorderStyle = BorderStyle.None;
+        input.BackColor = ExplorerColors.Surface;
+        input.ForeColor = ExplorerColors.Text;
+        input.Margin = Padding.Empty;
+        field.Controls.Add(input, 0, 0);
+        field.Paint += (_, e) => ControlPaint.DrawBorder(e.Graphics, field.ClientRectangle,
+            input.Focused ? ExplorerColors.Accent : ExplorerColors.Border, ButtonBorderStyle.Solid);
+        input.GotFocus += (_, _) => field.Invalidate();
+        input.LostFocus += (_, _) => field.Invalidate();
+        return field;
     }
 
     protected override void OnLoad(EventArgs e)
@@ -117,8 +157,80 @@ internal sealed class ExplorerForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
+        if (updating && e.CloseReason == CloseReason.UserClosing)
+            e.Cancel = true;
         if (!e.Cancel && tabs.PageCount > 0)
             SaveSession();
+    }
+
+    private async Task CheckForUpdateAsync()
+    {
+        updating = true;
+        updateItem.Enabled = false;
+        string? directory = null;
+        bool closeForUpdate = false;
+        try
+        {
+            bool packaged = ExplorerUpdate.IsPackaged;
+            Version installed = typeof(ExplorerForm).Assembly.GetName().Version!;
+            statusText.Text = "GitHub에서 최신 버전을 확인하는 중…";
+            ExplorerUpdate? update = await ExplorerUpdate.FindLatestAsync(installed, packaged);
+            if (update is null)
+            {
+                MessageBox.Show(this, "이미 최신 버전을 사용 중입니다.", "TinyExplorer 업데이트",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string installNote = packaged
+                ? "Windows 관리자 승인이 필요합니다. 업데이트는 다음 실행 때 적용됩니다."
+                : "파일을 내려받은 뒤 앱을 닫고 업데이트한 후 다시 실행합니다.";
+            if (MessageBox.Show(this, $"TinyExplorer v{update.Version}으로 업데이트하시겠습니까?\n\n{installNote}",
+                    "TinyExplorer 업데이트", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+
+            directory = Path.Combine(Path.GetTempPath(), $"TinyExplorer-update-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(directory);
+            statusText.Text = "업데이트 파일을 다운로드하는 중…";
+            string path = await update.DownloadAsync(directory);
+            statusText.Text = "업데이트를 설치하는 중…";
+            if (packaged)
+            {
+                await update.InstallMsixAsync(path);
+                MessageBox.Show(this, "업데이트를 준비했습니다. TinyExplorer를 닫고 다시 실행하면 적용됩니다.",
+                    "TinyExplorer 업데이트", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                string workDirectory = directory;
+                await Task.Run(() => ExplorerUpdate.StartZipInstall(workDirectory, path));
+                directory = null;
+                closeForUpdate = true;
+            }
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            // The user canceled the Windows elevation prompt.
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or
+            UnauthorizedAccessException or Win32Exception or OperationCanceledException or JsonException or InvalidOperationException)
+        {
+            MessageBox.Show(this, ex.Message, "업데이트 실패", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (directory is not null)
+            {
+                try { Directory.Delete(directory, recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            updating = false;
+            updateItem.Enabled = true;
+            UpdateSearchResults();
+        }
+        if (closeForUpdate)
+            Close();
     }
 
     private void SaveSession()
@@ -176,12 +288,11 @@ internal sealed class ExplorerForm : Form
         // Preserve the scale WinForms applied if the window has moved to another monitor.
         float size = configuredFont is null ? points : Font.SizeInPoints * points / fontSize;
         var font = new Font(Font.FontFamily, size, Font.Style, GraphicsUnit.Point);
-        Font? previous = configuredFont;
+        // Child controls can retain the previous ambient font during native layout.
         Font = font;
         configuredFont = font;
         fontSize = points;
         ApplyDpi(DeviceDpi);
-        previous?.Dispose();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -286,12 +397,20 @@ internal sealed class ExplorerForm : Form
         menu.Font = Font;
         status.Font = Font;
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
-        navigationBar.Padding = new Padding(ScalePixels(8, dpi), ScalePixels(4, dpi), ScalePixels(8, dpi), ScalePixels(4, dpi));
-        navigationBar.ColumnStyles[0].Width = ScalePixels(140, dpi);
-        fileFilter.Margin = new Padding(0, 0, ScalePixels(6, dpi), 0);
-        fileSearch.Margin = new Padding(0, 0, ScalePixels(12, dpi), 0);
-        addressLabel.Margin = Padding.Empty;
-        address.Margin = new Padding(ScalePixels(6, dpi), 0, 0, 0);
+        int horizontal = ScalePixels(14, dpi);
+        int gap = ScalePixels(8, dpi);
+        navigationBar.Padding = new Padding(horizontal, gap, horizontal, gap);
+        navigationBar.ColumnStyles[2].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
+        addressLabel.Margin = new Padding(0, 0, gap, 0);
+        addressField.Margin = new Padding(0, 0, horizontal, 0);
+        filterField.Margin = new Padding(0, 0, gap, 0);
+        searchField.Margin = Padding.Empty;
+        var fieldPadding = new Padding(ScalePixels(10, dpi), ScalePixels(7, dpi), ScalePixels(10, dpi), ScalePixels(7, dpi));
+        addressField.Padding = filterField.Padding = searchField.Padding = fieldPadding;
+        int textHeight = Math.Max(ScalePixels(21, dpi), (int)Math.Ceiling(fontSize * dpi / 72.0
+            * Font.FontFamily.GetLineSpacing(Font.Style) / Font.FontFamily.GetEmHeight(Font.Style)) + ScalePixels(6, dpi));
+        address.Height = fileFilter.Height = fileSearch.Height = textHeight;
+        navigationBar.RowStyles[0].Height = textHeight + fieldPadding.Vertical;
         tabs.ApplyDpi(dpi, fontSize);
         foreach (ExplorerTab tab in tabs.Pages)
             tab.ApplyDpi(dpi, fontSize);
@@ -353,7 +472,8 @@ internal sealed class ExplorerForm : Form
 
         if (tab.CanSearch)
             tab.SetSearch(fileFilter.Text, fileSearch.Text);
-        statusText.Text = tab.FilteredFileCount is { } count ? $"{tab.Status}  |  검색 결과 {count:N0}개" : tab.Status;
+        if (!updating)
+            statusText.Text = tab.FilteredFileCount is { } count ? $"{tab.Status}  |  검색 결과 {count:N0}개" : tab.Status;
     }
 }
 

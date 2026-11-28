@@ -61,7 +61,7 @@ internal sealed class ExplorerTabs : TabControl
         TabPage page = TabPages[e.Index];
         Rectangle bounds = GetTabRect(e.Index);
         Graphics graphics = e.Graphics;
-        using var background = new SolidBrush(SystemColors.Control);
+        using var background = new SolidBrush(ExplorerColors.Chrome);
         graphics.FillRectangle(background, bounds);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Rectangle button = GetButtonBounds(page, bounds);
@@ -72,9 +72,9 @@ internal sealed class ExplorerTabs : TabControl
         }
 
         bool selected = SelectedIndex == e.Index;
-        var shape = Rectangle.Inflate(bounds, -Px(1), 0);
-        shape.Y += Px(2);
-        shape.Height -= Px(2) + 1;
+        var shape = Rectangle.Inflate(bounds, -Px(2), 0);
+        shape.Y += Px(3);
+        shape.Height -= Px(3) + 1;
         if (shape.Width <= Px(12) || shape.Height <= Px(8))
             return;
 
@@ -85,14 +85,19 @@ internal sealed class ExplorerTabs : TabControl
         outline.AddLine(shape.Right, shape.Top + curve / 2, shape.Right, shape.Bottom);
         outline.AddLine(shape.Right, shape.Bottom, shape.Left, shape.Bottom);
         outline.CloseFigure();
-        using var fill = new SolidBrush(selected ? SystemColors.Window : SystemColors.ControlLight);
-        using var border = new Pen(SystemColors.ControlDark);
-        graphics.FillPath(fill, outline);
-        graphics.DrawPath(border, outline);
+        if (selected)
+        {
+            using var fill = new SolidBrush(ExplorerColors.Surface);
+            using var border = new Pen(ExplorerColors.Border);
+            using var accent = new SolidBrush(ExplorerColors.Accent);
+            graphics.FillPath(fill, outline);
+            graphics.DrawPath(border, outline);
+            graphics.FillRectangle(accent, shape.Left + Px(10), shape.Bottom - Px(2), shape.Width - Px(20), Px(2));
+        }
 
         int textLeft = shape.Left + Px(10);
         var textBounds = Rectangle.FromLTRB(textLeft, shape.Top, Math.Max(textLeft, button.Left - Px(3)), shape.Bottom);
-        using var textBrush = new SolidBrush(SystemColors.ControlText);
+        using var textBrush = new SolidBrush(ExplorerColors.Text);
         using var textFormat = new StringFormat
         {
             LineAlignment = StringAlignment.Center,
@@ -186,11 +191,14 @@ internal sealed class ExplorerTabs : TabControl
         bool hovered = hoveredButton == page;
         if (hovered)
         {
-            using var highlight = new SolidBrush(pressedButton == page ? SystemColors.Highlight : SystemColors.ControlDark);
+            using var highlight = new SolidBrush(pressedButton == page ? SystemColors.Highlight : ExplorerColors.Selection);
             graphics.FillEllipse(highlight, button);
         }
 
-        using var pen = new Pen(hovered && pressedButton == page ? SystemColors.HighlightText : SystemColors.ControlText, Math.Max(1, Px(1)))
+        Color glyphColor = hovered
+            ? pressedButton == page ? SystemColors.HighlightText : ExplorerColors.SelectionText
+            : ExplorerColors.Text;
+        using var pen = new Pen(glyphColor, Math.Max(1, Px(1)))
         {
             StartCap = LineCap.Round,
             EndCap = LineCap.Round

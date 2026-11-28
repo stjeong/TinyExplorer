@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Enumeration;
+using System.Runtime.InteropServices;
 using System.Security;
 using Microsoft.Win32;
 
@@ -12,7 +13,15 @@ internal sealed class ExplorerTab : TabPage
     private const string ThisPc = "This PC";
     private readonly EnumerationOptions enumeration = new();
     private readonly SplitContainer split = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
-    private readonly TreeView tree = new() { Dock = DockStyle.Fill, HideSelection = false, AccessibleName = "드라이브 및 폴더" };
+    private readonly TreeView tree = new()
+    {
+        Dock = DockStyle.Fill,
+        BorderStyle = BorderStyle.None,
+        HideSelection = false,
+        FullRowSelect = true,
+        ShowLines = false,
+        AccessibleName = "드라이브 및 폴더"
+    };
     private readonly TreeNode thisPcNode = new(ThisPc) { Tag = ThisPc };
     private readonly DriveOverview driveOverview = new() { Visible = false };
     private readonly ContextMenuStrip folderMenu = new();
@@ -22,6 +31,8 @@ internal sealed class ExplorerTab : TabPage
     {
         Dock = DockStyle.Fill,
         View = View.Details,
+        BorderStyle = BorderStyle.None,
+        HideSelection = false,
         FullRowSelect = true,
         MultiSelect = false,
         AccessibleName = "파일 목록"
@@ -53,6 +64,13 @@ internal sealed class ExplorerTab : TabPage
     {
         this.folderSorts = folderSorts;
         Text = ThisPc;
+        BackColor = ExplorerColors.Surface;
+        split.BackColor = ExplorerColors.Border;
+        split.Panel1.BackColor = tree.BackColor = ExplorerColors.Sidebar;
+        split.Panel2.BackColor = files.BackColor = ExplorerColors.Surface;
+        tree.ForeColor = files.ForeColor = ExplorerColors.Text;
+        tree.HandleCreated += (_, _) => ApplyExplorerTheme(tree);
+        files.HandleCreated += (_, _) => ApplyExplorerTheme(files);
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
         files.Columns.Add("이름");
         files.Columns.Add("크기", 100, HorizontalAlignment.Right);
@@ -153,6 +171,9 @@ internal sealed class ExplorerTab : TabPage
     {
         dpi = newDpi;
         fontSize = points;
+        split.Panel1.Padding = new Padding(Px(8), Px(8), Px(4), Px(8));
+        split.Panel2.Padding = new Padding(Px(8), Px(8), Px(8), 0);
+        tree.Indent = Px(20);
         ApplySplitter();
         ApplyEntryIcons();
         driveOverview.ApplyDpi(dpi);
@@ -385,7 +406,7 @@ internal sealed class ExplorerTab : TabPage
         applyingLayout = true;
         try
         {
-            split.SplitterWidth = Px(4);
+            split.SplitterWidth = Px(3);
             split.SplitterDistance = Math.Clamp(Px(treeWidth), 25, split.Width - split.SplitterWidth - 25);
         }
         finally
@@ -393,6 +414,12 @@ internal sealed class ExplorerTab : TabPage
             applyingLayout = false;
         }
     }
+
+    private static void ApplyExplorerTheme(Control control) =>
+        SetWindowTheme(control.Handle, SystemInformation.HighContrast ? null : "Explorer", null);
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SetWindowTheme(nint window, string? subAppName, string? subIdList);
 
     private IEnumerable<TreeNode> DriveNodes => tree.Nodes.Cast<TreeNode>().Where(node => node != thisPcNode);
 

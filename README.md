@@ -37,6 +37,8 @@ dotnet run --project src/TinyExplorer.csproj
 
 ## GitHub 릴리스
 
+앱에서 **파일 → 최신 버전 업데이트**를 선택하면 GitHub에 게시된 최신 릴리스를 확인합니다. 새 버전이 있으면 설치 여부를 묻습니다. ZIP으로 실행한 앱은 현재 폴더의 앱 파일을 교체한 뒤 다시 실행합니다. MSIX는 Windows 관리자 승인을 받은 뒤 다음 앱 실행 시 업데이트를 적용합니다.
+
 GitHub Actions의 **Windows release**를 수동으로 실행하면 Windows x64용 ZIP과 MSIX가 실행 결과의 아티팩트에 올라갑니다. `v1.0.0` 형식의 버전 태그를 푸시하면 같은 파일을 해당 GitHub Release에도 첨부합니다.
 
 - **ZIP** — 압축을 풀고 `TinyExplorer.exe`를 실행합니다. .NET 런타임이 포함되어 있습니다.
