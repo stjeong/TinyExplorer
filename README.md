@@ -17,6 +17,7 @@ TinyExplorer는 여러 폴더를 탭으로 열어 두고 파일을 탐색하는 
 | 단축키 | 동작 |
 | --- | --- |
 | `Ctrl+T` | 새 탭 열기 |
+| `Ctrl+N` | 현재 폴더를 새 윈도우에서 열기 |
 | `Ctrl+W` | 현재 탭 닫기 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 다음 탭 / 이전 탭으로 이동 |
 | `Alt+↑` | 상위 폴더로 이동 |
@@ -37,7 +38,7 @@ dotnet run --project src/TinyExplorer.csproj
 
 ## GitHub 릴리스
 
-앱에서 **파일 → 최신 버전 업데이트**를 선택하면 GitHub에 게시된 최신 릴리스를 확인합니다. 새 버전이 있으면 설치 여부를 묻습니다. ZIP으로 실행한 앱은 현재 폴더의 앱 파일을 교체한 뒤 다시 실행합니다. MSIX는 Windows 관리자 승인을 받은 뒤 다음 앱 실행 시 업데이트를 적용합니다.
+앱에서 **파일 → 최신 버전 업데이트**를 선택하면 GitHub에 게시된 최신 릴리스를 확인합니다. 새 버전 설치를 승인하면 실행 중인 TinyExplorer 창을 모두 닫고 업데이트된 앱을 다시 실행합니다. ZIP은 현재 앱 폴더의 파일을 교체하며, MSIX에는 Windows 관리자 승인이 필요합니다.
 
 GitHub Actions의 **Windows release**를 수동으로 실행하면 Windows x64용 ZIP과 MSIX가 실행 결과의 아티팩트에 올라갑니다. `v1.0.0` 형식의 버전 태그를 푸시하면 같은 파일을 해당 GitHub Release에도 첨부합니다.
 

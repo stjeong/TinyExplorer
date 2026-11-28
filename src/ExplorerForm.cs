@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -36,6 +37,7 @@ internal sealed class ExplorerForm : Form
     private readonly TableLayoutPanel searchField;
     private readonly ToolStripMenuItem closeTab = new("탭 닫기");
     private readonly ToolStripMenuItem updateItem = new("최신 버전 업데이트");
+    private readonly ToolStripMenuItem newWindowItem;
     private readonly ToolStripStatusLabel statusText = new();
     private readonly string statePath = ExplorerSession.StoragePath;
     private readonly Stack<RecycledEntry> deletedEntries = new();
@@ -47,10 +49,18 @@ internal sealed class ExplorerForm : Form
     private bool hideHiddenItems = true;
     private bool changingFiles;
     private bool updating;
+    private readonly bool newWindow;
+    private readonly string? startingPath;
     private ExplorerTab? ActiveTab => tabs.SelectedTab as ExplorerTab;
 
-    public ExplorerForm()
+    public ExplorerForm() : this(false, null)
     {
+    }
+
+    internal ExplorerForm(bool newWindow, string? startingPath)
+    {
+        this.newWindow = newWindow;
+        this.startingPath = startingPath;
         Text = $"TinyExplorer v{Application.ProductVersion.Split('+', 2)[0]}";
         Icon = windowIcon;
         AutoScaleMode = AutoScaleMode.None;
@@ -64,6 +74,8 @@ internal sealed class ExplorerForm : Form
 
         var file = new ToolStripMenuItem("파일");
         file.DropDownItems.Add(new ToolStripMenuItem("새 탭", null, (_, _) => AddTab(), Keys.Control | Keys.T));
+        newWindowItem = new ToolStripMenuItem("새 윈도우로 보기", null, (_, _) => OpenNewWindow(), Keys.Control | Keys.N);
+        file.DropDownItems.Add(newWindowItem);
         closeTab.ShortcutKeys = Keys.Control | Keys.W;
         closeTab.Click += (_, _) =>
         {
@@ -148,7 +160,7 @@ internal sealed class ExplorerForm : Form
         int savedFontSize = session?.FontSize ?? DefaultFontSize;
         SetExplorerFont(savedFontSize is >= MinimumFontSize and <= MaximumFontSize ? savedFontSize : DefaultFontSize);
         ClientSize = new Size(ScalePixels(1000, DeviceDpi), ScalePixels(625, DeviceDpi));
-        if (session?.WindowPosition is { } position)
+        if (!newWindow && session?.WindowPosition is { } position)
         {
             var location = new Point(position.X, position.Y);
             // Leave the default centered placement if the saved title bar is no longer reachable.
@@ -156,7 +168,11 @@ internal sealed class ExplorerForm : Form
             if (Screen.AllScreens.Any(screen => screen.WorkingArea.Contains(titleBar)))
                 Location = location;
         }
-        if (session is { Tabs.Length: > 0 })
+        if (newWindow && startingPath is not null && Path.IsPathFullyQualified(startingPath) && Directory.Exists(startingPath))
+        {
+            AddTab(new TreeState(startingPath, [startingPath], DirectRoot: startingPath));
+        }
+        else if (!newWindow && session is { Tabs.Length: > 0 })
         {
             foreach (TreeState? state in session.Tabs)
                 AddTab(state);
@@ -181,10 +197,26 @@ internal sealed class ExplorerForm : Form
             SaveSession();
     }
 
+    private void OpenNewWindow()
+    {
+        try
+        {
+            var startInfo = new ProcessStartInfo(Application.ExecutablePath) { UseShellExecute = false };
+            startInfo.ArgumentList.Add("--new-window");
+            if (ActiveTab?.CanSearch == true && ActiveTab.CurrentPath is { } path)
+                startInfo.ArgumentList.Add(path);
+            using var process = Process.Start(startInfo);
+        }
+        catch (Win32Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "새 윈도우로 보기", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     private async Task CheckForUpdateAsync()
     {
         updating = true;
-        updateItem.Enabled = false;
+        newWindowItem.Enabled = updateItem.Enabled = false;
         string? directory = null;
         bool closeForUpdate = false;
         try
@@ -201,8 +233,8 @@ internal sealed class ExplorerForm : Form
             }
 
             string installNote = packaged
-                ? "Windows 관리자 승인이 필요합니다. 업데이트는 다음 실행 때 적용됩니다."
-                : "파일을 내려받은 뒤 앱을 닫고 업데이트한 후 다시 실행합니다.";
+                ? "Windows 관리자 승인 후 실행 중인 모든 TinyExplorer 창을 닫고 앱을 다시 실행합니다."
+                : "파일을 내려받은 뒤 실행 중인 모든 TinyExplorer 창을 닫고 업데이트한 후 앱을 다시 실행합니다.";
             if (MessageBox.Show(this, $"TinyExplorer v{update.Version}으로 업데이트하시겠습니까?\n\n{installNote}",
                     "TinyExplorer 업데이트", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                     MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -215,17 +247,20 @@ internal sealed class ExplorerForm : Form
             statusText.Text = "업데이트를 설치하는 중…";
             if (packaged)
             {
+                string appId = ExplorerUpdate.GetPackageAppId();
                 await update.InstallMsixAsync(path);
-                MessageBox.Show(this, "업데이트를 준비했습니다. TinyExplorer를 닫고 다시 실행하면 적용됩니다.",
-                    "TinyExplorer 업데이트", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                await ExplorerUpdate.CloseOtherInstancesAsync();
+                ExplorerUpdate.StartMsixRestart(appId);
             }
             else
             {
                 string workDirectory = directory;
-                await Task.Run(() => ExplorerUpdate.StartZipInstall(workDirectory, path));
+                await Task.Run(() => ExplorerUpdate.PrepareZipInstall(workDirectory, path));
+                await ExplorerUpdate.CloseOtherInstancesAsync();
+                ExplorerUpdate.StartZipInstall(workDirectory);
                 directory = null;
-                closeForUpdate = true;
             }
+            closeForUpdate = true;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -244,7 +279,7 @@ internal sealed class ExplorerForm : Form
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
             updating = false;
-            updateItem.Enabled = true;
+            newWindowItem.Enabled = updateItem.Enabled = true;
             UpdateSearchResults();
         }
         if (closeForUpdate)

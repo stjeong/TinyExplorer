@@ -85,24 +85,91 @@ internal sealed record ExplorerUpdate(Version Version, Uri DownloadUrl, long Siz
         return path;
     }
 
-    internal static void StartZipInstall(string directory, string archive)
+    internal static async Task CloseOtherInstancesAsync()
     {
-        string destination = Path.GetDirectoryName(Application.ExecutablePath)!;
+        using var current = Process.GetCurrentProcess();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Process[] processes = Process.GetProcessesByName("TinyExplorer");
+        try
+        {
+            // Let each window save its session before closing the next one.
+            foreach (Process process in processes)
+            {
+                if (process.Id == current.Id || process.SessionId != current.SessionId || process.HasExited)
+                    continue;
+
+                while (!process.HasExited)
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    process.Refresh();
+                    if (process.CloseMainWindow())
+                    {
+                        await process.WaitForExitAsync(timeout.Token);
+                        break;
+                    }
+                    await Task.Delay(250, timeout.Token);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw new InvalidOperationException("다른 TinyExplorer 창을 닫을 수 없습니다. 열려 있는 대화 상자를 닫고 다시 시도하세요.");
+        }
+        finally
+        {
+            foreach (Process process in processes)
+                process.Dispose();
+        }
+    }
+
+    internal static void PrepareZipInstall(string directory, string archive)
+    {
         string staged = Path.Combine(directory, "payload");
         ZipFile.ExtractToDirectory(archive, staged);
         if (!File.Exists(Path.Combine(staged, "TinyExplorer.exe")) ||
             !File.Exists(Path.Combine(staged, "TinyExplorer.dll")))
             throw new InvalidDataException("ZIP에 TinyExplorer 실행 파일이 없습니다.");
+    }
 
+    internal static void StartZipInstall(string directory)
+    {
         using var resource = typeof(ExplorerUpdate).Assembly.GetManifestResourceStream("TinyExplorer.InstallUpdate.ps1")!;
         using var reader = new StreamReader(resource);
         using var process = StartPowerShell(reader.ReadToEnd(), new
         {
             ParentPid = Environment.ProcessId,
             Directory = directory,
-            Destination = destination,
+            Destination = Path.GetDirectoryName(Application.ExecutablePath)!,
             Executable = Application.ExecutablePath
         }, elevate: false);
+    }
+
+    internal static string GetPackageAppId()
+    {
+        uint length = 0;
+        GetCurrentApplicationUserModelId(ref length, null);
+        var appId = new StringBuilder((int)length);
+        if (length == 0 || GetCurrentApplicationUserModelId(ref length, appId) != 0)
+            throw new InvalidOperationException("Windows에서 TinyExplorer의 앱 ID를 확인할 수 없습니다.");
+        return appId.ToString();
+    }
+
+    internal static void StartMsixRestart(string appId)
+    {
+        const string script = """
+            $ErrorActionPreference = 'Stop'
+            try {
+                $parent = Get-Process -Id $config.ParentPid -ErrorAction SilentlyContinue
+                if ($parent -and !$parent.WaitForExit(30000)) {
+                    throw 'TinyExplorer did not close within 30 seconds.'
+                }
+                Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList "shell:AppsFolder\$($config.AppId)"
+            } catch {
+                Add-Type -AssemblyName System.Windows.Forms
+                [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'TinyExplorer')
+            }
+            """;
+        using var process = StartPowerShell(script, new { ParentPid = Environment.ProcessId, AppId = appId }, elevate: false);
     }
 
     internal async Task InstallMsixAsync(string path)
@@ -144,4 +211,7 @@ internal sealed record ExplorerUpdate(Version Version, Uri DownloadUrl, long Siz
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern int GetCurrentPackageFullName(ref uint packageFullNameLength, IntPtr packageFullName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetCurrentApplicationUserModelId(ref uint applicationUserModelIdLength, StringBuilder? applicationUserModelId);
 }
