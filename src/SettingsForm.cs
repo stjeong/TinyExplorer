@@ -18,13 +18,15 @@ internal sealed class SettingsForm : Form
         AutoSize = true,
         Anchor = AnchorStyles.Left
     };
+    private readonly CheckBox runAtStartup = new() { Text = "Run at startup", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly Button apply = new() { Text = "확인", AutoSize = true, DialogResult = DialogResult.OK };
     private readonly Button cancel = new() { Text = "취소", AutoSize = true, DialogResult = DialogResult.Cancel };
 
     internal int FontSize => (int)fontSize.Value;
     internal bool HideHiddenItems => !showHiddenItems.Checked;
+    internal bool RunAtStartup => runAtStartup.Checked;
 
-    internal SettingsForm(Font font, int points, bool hideHiddenItems)
+    internal SettingsForm(Font font, int points, bool hideHiddenItems, bool? startWithWindows)
     {
         Text = "설정";
         Font = font;
@@ -41,12 +43,16 @@ internal sealed class SettingsForm : Form
 
         fontSize.Value = points;
         showHiddenItems.Checked = !hideHiddenItems;
+        runAtStartup.Checked = startWithWindows == true;
+        runAtStartup.Enabled = startWithWindows.HasValue;
         layout.Controls.Add(fontLabel, 0, 0);
         layout.Controls.Add(fontSize, 1, 0);
         layout.Controls.Add(showHiddenItems, 0, 1);
         layout.SetColumnSpan(showHiddenItems, 2);
+        layout.Controls.Add(runAtStartup, 0, 2);
+        layout.SetColumnSpan(runAtStartup, 2);
         buttons.Controls.AddRange([apply, cancel]);
-        layout.Controls.Add(buttons, 0, 2);
+        layout.Controls.Add(buttons, 0, 3);
         layout.SetColumnSpan(buttons, 2);
         Controls.Add(layout);
     }
@@ -75,6 +81,7 @@ internal sealed class SettingsForm : Form
         fontSize.Margin = Padding.Empty;
         fontSize.Width = Math.Max(ExplorerForm.ScalePixels(76, dpi), fontSize.PreferredHeight * 2);
         showHiddenItems.Margin = new Padding(0, 2 * gap, 0, 0);
+        runAtStartup.Margin = new Padding(0, gap, 0, 0);
         buttons.Margin = new Padding(0, 2 * gap, 0, 0);
         apply.Margin = new Padding(0, 0, gap, 0);
         cancel.Margin = Padding.Empty;

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Text.Json;
 
 namespace TinyExplorer;
@@ -57,6 +58,7 @@ internal sealed class ExplorerForm : Form
     private ExplorerTab? watchedTab;
     private string? watchedPath;
     private ExplorerTab? ActiveTab => tabs.SelectedTab as ExplorerTab;
+    private static string AppVersion => Application.ProductVersion.Split('+', 2)[0];
 
     public ExplorerForm() : this(false, null)
     {
@@ -67,7 +69,7 @@ internal sealed class ExplorerForm : Form
         this.newWindow = newWindow;
         this.startingPath = startingPath;
         folderWatcher = new ActiveFolderWatcher(this);
-        Text = $"TinyExplorer v{Application.ProductVersion.Split('+', 2)[0]}";
+        Text = $"TinyExplorer v{AppVersion}";
         Icon = windowIcon;
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
@@ -92,13 +94,15 @@ internal sealed class ExplorerForm : Form
         };
         file.DropDownItems.Add(closeTab);
         file.DropDownItems.Add(new ToolStripSeparator());
-        updateItem.Click += async (_, _) => await CheckForUpdateAsync();
-        file.DropDownItems.Add(updateItem);
         file.DropDownItems.Add(new ToolStripMenuItem("설정", null, (_, _) => ShowSettings()));
         file.DropDownItems.Add(new ToolStripMenuItem("종료", null, (_, _) => Close()));
         var view = new ToolStripMenuItem("보기");
-        view.DropDownItems.Add(new ToolStripMenuItem("새로 고침", null, (_, _) => ActiveTab?.RefreshFolder(), Keys.F5));
-        menu.Items.AddRange([file, view]);
+        view.DropDownItems.Add(new ToolStripMenuItem("새로 고침", null, (_, _) => ActiveTab?.RefreshCurrentView(), Keys.F5));
+        var help = new ToolStripMenuItem("도움말");
+        updateItem.Click += async (_, _) => await CheckForUpdateAsync();
+        help.DropDownItems.Add(updateItem);
+        help.DropDownItems.Add(new ToolStripMenuItem("정보", null, (_, _) => ShowAbout()));
+        menu.Items.AddRange([file, view, help]);
 
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
@@ -211,6 +215,15 @@ internal sealed class ExplorerForm : Form
             e.Cancel = true;
         if (!e.Cancel && tabs.PageCount > 0)
             SaveSession();
+    }
+
+    private void ShowAbout()
+    {
+        MessageBox.Show(this,
+            $"TinyExplorer v{AppVersion}\n\nWindows용 탭 기반 파일 탐색기입니다.\n" +
+            "여러 폴더를 탭으로 열고, 즐겨 찾기를 등록하거나 파일 이름을 검색할 수 있습니다.\n" +
+            "현재 폴더의 변경 사항은 목록에 자동으로 반영됩니다.",
+            "TinyExplorer 정보", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void OpenNewWindow()
@@ -346,7 +359,18 @@ internal sealed class ExplorerForm : Form
 
     private void ShowSettings()
     {
-        using var settings = new SettingsForm(Font, fontSize, hideHiddenItems);
+        bool? startWithWindows = null;
+        try
+        {
+            startWithWindows = StartupRegistration.IsEnabled();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException)
+        {
+            MessageBox.Show(this, $"시작 프로그램 설정을 읽을 수 없습니다.\n{ex.Message}",
+                "설정", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        using var settings = new SettingsForm(Font, fontSize, hideHiddenItems, startWithWindows);
         if (settings.ShowDialog(this) != DialogResult.OK)
             return;
 
@@ -357,6 +381,18 @@ internal sealed class ExplorerForm : Form
             hideHiddenItems = settings.HideHiddenItems;
             foreach (ExplorerTab tab in tabs.Pages)
                 tab.SetHiddenItemVisibility(hideHiddenItems);
+        }
+        if (startWithWindows is { } previous && previous != settings.RunAtStartup)
+        {
+            try
+            {
+                StartupRegistration.SetEnabled(settings.RunAtStartup);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException or InvalidOperationException)
+            {
+                MessageBox.Show(this, $"시작 프로그램 설정을 저장할 수 없습니다.\n{ex.Message}",
+                    "설정", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
     }
 
@@ -670,13 +706,13 @@ internal sealed class ExplorerForm : Form
 
         watchedTab = tab;
         watchedPath = path;
-        folderWatcher.Watch(path, tab is null ? null : tab.RefreshWatchedFolder);
+        folderWatcher.Watch(path, tab is null ? null : tab.RefreshCurrentView);
         if (switchedTab && path is not null && IsHandleCreated)
         {
             BeginInvoke(() =>
             {
                 if (!IsDisposed && tab == ActiveTab && string.Equals(tab?.CurrentPath, path, StringComparison.Ordinal))
-                    tab!.RefreshWatchedFolder();
+                    tab!.RefreshCurrentView();
             });
         }
     }

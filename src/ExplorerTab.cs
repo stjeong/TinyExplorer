@@ -57,7 +57,7 @@ internal sealed class ExplorerTab : TabPage
     private readonly EntrySorter entrySorter = new();
     private readonly List<ListViewItem> folderRows = [];
     private CancellationTokenSource? folderLoad;
-    private string? pathToSelectAfterLoad;
+    private FileSelection? selectionAfterLoad;
     private string searchPattern = "*";
     private string searchTerm = "";
     private readonly Dictionary<string, FolderSort> folderSorts;
@@ -433,19 +433,25 @@ internal sealed class ExplorerTab : TabPage
         }
         else
         {
-            ShowLocation(node, selectPath);
+            ShowLocation(node, selectPath is null ? null : new FileSelection(selectPath));
         }
     }
 
-    internal void RefreshWatchedFolder()
+    internal void RefreshCurrentView()
     {
         if (tree.SelectedNode is not { } node || node == thisPcNode)
+        {
+            RefreshFolder();
             return;
+        }
 
-        string? selectedPath = files.SelectedItems.Count > 0
-            ? (files.SelectedItems[0].Tag as FileSystemInfo)?.FullName
-            : null;
-        ShowLocation(node, selectedPath ?? pathToSelectAfterLoad, refreshOnly: true);
+        FileSelection? selection = selectionAfterLoad;
+        if (files.SelectedItems.Count > 0 && files.SelectedItems[0] is { Tag: FileSystemInfo entry } selected)
+        {
+            int rowsAbove = Math.Max(0, selected.Index - (files.TopItem?.Index ?? selected.Index));
+            selection = new FileSelection(entry.FullName, rowsAbove);
+        }
+        ShowLocation(node, selection, refreshOnly: true);
     }
 
     internal void ApplyFolderSort(string path)
@@ -636,7 +642,7 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    private void ShowLocation(TreeNode node, string? selectPath = null, bool refreshOnly = false)
+    private void ShowLocation(TreeNode node, FileSelection? selection = null, bool refreshOnly = false)
     {
         if (Disposing || IsDisposed || Parent is not TabControl owner || owner.Disposing || owner.IsDisposed)
             return;
@@ -650,7 +656,7 @@ internal sealed class ExplorerTab : TabPage
                 {
                     if (!Disposing && !IsDisposed && Parent == owner && !owner.Disposing &&
                         owner.TabPages.Contains(this) && tree.SelectedNode == node)
-                        ShowLocation(node, selectPath, refreshOnly);
+                        ShowLocation(node, selection, refreshOnly);
                 });
             }
             return;
@@ -673,22 +679,22 @@ internal sealed class ExplorerTab : TabPage
             return;
         }
 
-        _ = LoadFolderAsync(node, selectPath, refreshOnly);
+        _ = LoadFolderAsync(node, selection, refreshOnly);
     }
 
     private void CancelFolderLoad()
     {
         CancellationTokenSource? previous = folderLoad;
         folderLoad = null;
-        pathToSelectAfterLoad = null;
+        selectionAfterLoad = null;
         previous?.Cancel();
     }
 
-    private async Task LoadFolderAsync(TreeNode node, string? selectPath, bool refreshOnly)
+    private async Task LoadFolderAsync(TreeNode node, FileSelection? selection, bool refreshOnly)
     {
         using var load = new CancellationTokenSource();
         folderLoad = load;
-        pathToSelectAfterLoad = selectPath;
+        selectionAfterLoad = selection;
         CancellationToken token = load.Token;
         string path = (string)node.Tag!;
         string title = Text;
@@ -743,8 +749,8 @@ internal sealed class ExplorerTab : TabPage
             entrySorter.Sort = sort;
             files.ListViewItemSorter = entrySorter;
             ListViewSortHeader.Set(files, sort);
-            if (selectPath is not null)
-                SelectFileRow(selectPath);
+            if (selection is { } saved)
+                SelectFileRow(saved);
             Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개";
             emptyFolder.Visible = folderRows.Count == 0;
             PositionEmptyFolderMessage();
@@ -764,7 +770,7 @@ internal sealed class ExplorerTab : TabPage
             if (folderLoad == load)
             {
                 folderLoad = null;
-                pathToSelectAfterLoad = null;
+                selectionAfterLoad = null;
                 Text = title;
                 FolderProgressChanged?.Invoke();
             }
@@ -975,12 +981,14 @@ internal sealed class ExplorerTab : TabPage
         {
             var error = new Win32Exception(Marshal.GetLastWin32Error());
             string message = error.Message;
-            if (entry is FileInfo && error.NativeErrorCode is 32 or 33)
+            // Renaming a folder with an open descendant can fail with access denied.
+            if (error.NativeErrorCode is 5 or 32 or 33)
             {
-                string[] processes = await Task.Run(() => FileLockProcesses.Find(entry.FullName));
-                message += processes.Length == 0
-                    ? "\n\n파일을 사용 중인 프로세스를 확인할 수 없습니다."
-                    : "\n\n파일을 사용 중인 프로세스\n" + string.Join("\n", processes);
+                string[] processes = await Task.Run(() => FileLockProcesses.Find(entry));
+                if (processes.Length > 0)
+                    message += "\n\n파일을 사용 중인 프로세스\n" + string.Join("\n", processes);
+                else if (error.NativeErrorCode is 32 or 33)
+                    message += "\n\n파일을 사용 중인 프로세스를 확인할 수 없습니다.";
             }
             if (!IsDisposed && !Disposing)
                 ShowRenameError(message);
@@ -990,14 +998,18 @@ internal sealed class ExplorerTab : TabPage
         EntryRenamed?.Invoke(destination);
     }
 
-    private void SelectFileRow(string path)
+    private readonly record struct FileSelection(string Path, int? RowsAbove = null);
+
+    private void SelectFileRow(FileSelection selection)
     {
         foreach (ListViewItem item in files.Items)
         {
-            if (item.Tag is FileSystemInfo updated &&
-                string.Equals(updated.FullName, path, StringComparison.Ordinal))
+            if (item?.Tag is FileSystemInfo updated &&
+                string.Equals(updated.FullName, selection.Path, StringComparison.Ordinal))
             {
                 item.Selected = item.Focused = true;
+                if (selection.RowsAbove is { } offset)
+                    files.TopItem = files.Items[Math.Max(0, item.Index - offset)];
                 item.EnsureVisible();
                 break;
             }

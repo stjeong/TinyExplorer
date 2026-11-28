@@ -212,13 +212,17 @@ internal sealed class ExplorerTabs : TabControl
 
         if (message.Msg == LeftButtonUp && dragPage is { } source)
         {
-            UpdateDrag(MousePositionInClient(message.LParam));
+            Point location = MousePositionInClient(message.LParam);
+            UpdateDrag(location);
+            bool clicked = !dragging && HitPage(location) == source;
             int? destination = dropIndex;
             ClearDrag();
             Capture = false;
             base.WndProc(ref message);
             if (destination is { } index)
                 MovePage(source, index);
+            else if (clicked && TabPages.Contains(source))
+                SelectedTab = source;
             return;
         }
 

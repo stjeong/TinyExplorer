@@ -8,14 +8,25 @@ internal static class FileLockProcesses
 {
     private const int MoreData = 234;
 
-    internal static string[] Find(string path)
+    internal static string[] Find(FileSystemInfo entry)
     {
         if (RmStartSession(out uint session, 0, new StringBuilder(33)) != 0)
             return [];
 
         try
         {
-            if (RmRegisterResources(session, 1, [path], 0, 0, 0, 0) != 0)
+            IEnumerable<string> paths = entry is DirectoryInfo
+                ? Directory.EnumerateFiles(entry.FullName, "*", new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint
+                })
+                : [entry.FullName];
+            bool registered = false;
+            foreach (string[] batch in paths.Chunk(256))
+                registered |= RmRegisterResources(session, (uint)batch.Length, batch, 0, 0, 0, 0) == 0;
+            if (!registered)
                 return [];
 
             ProcessInfo[]? processes = null;
@@ -30,6 +41,10 @@ internal static class FileLockProcesses
 
                 processes = new ProcessInfo[needed];
             }
+            return [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
             return [];
         }
         finally
