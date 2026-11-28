@@ -43,6 +43,13 @@ internal sealed class ExplorerTab : TabPage
         MultiSelect = false,
         AccessibleName = "파일 목록"
     };
+    private readonly Label emptyFolder = new()
+    {
+        Text = "This folder is empty.",
+        ForeColor = SystemColors.GrayText,
+        AutoSize = true,
+        Visible = false
+    };
     private readonly EntrySorter entrySorter = new();
     private ListViewItem[] folderRows = [];
     private string searchPattern = "*";
@@ -96,6 +103,16 @@ internal sealed class ExplorerTab : TabPage
         split.Panel1.Controls.Add(tree);
         split.Panel2.Controls.Add(files);
         split.Panel2.Controls.Add(driveOverview);
+        split.Panel2.Controls.Add(emptyFolder);
+        emptyFolder.BringToFront();
+        files.SizeChanged += (_, _) => PositionEmptyFolderMessage();
+        files.LocationChanged += (_, _) => PositionEmptyFolderMessage();
+        emptyFolder.SizeChanged += (_, _) => PositionEmptyFolderMessage();
+        emptyFolder.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right && CanSearch)
+                ShowFolderMenu(files, files.PointToClient(emptyFolder.PointToScreen(e.Location)), null);
+        };
         Controls.Add(split);
 
         split.SizeChanged += (_, _) => ApplySplitter();
@@ -359,7 +376,7 @@ internal sealed class ExplorerTab : TabPage
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
         Text = ThisPc;
         Status = "드라이브를 선택하세요.";
-        ShowFiles([]);
+        ShowFiles(null);
         LoadDrives();
         RestoreTreeState(state);
     }
@@ -552,6 +569,7 @@ internal sealed class ExplorerTab : TabPage
         driveOverview.Visible = showDrives;
         if (showDrives)
         {
+            emptyFolder.Hide();
             var paths = DriveNodes.Select(node => (string)node.Tag!).ToArray();
             Status = $"드라이브 {paths.Length:N0}개";
             _ = driveOverview.LoadDrivesAsync(paths);
@@ -630,18 +648,25 @@ internal sealed class ExplorerTab : TabPage
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             if (updateFiles)
-                ShowFiles([]);
+                ShowFiles(null);
             Status = $"폴더를 읽을 수 없습니다. {ex.Message}";
             FolderChanged?.Invoke(this, EventArgs.Empty);
             return false;
         }
     }
 
-    private void ShowFiles(ListViewItem[] items)
+    private void ShowFiles(ListViewItem[]? items)
     {
-        folderRows = items;
+        folderRows = items ?? [];
         RenderFileRows();
+        emptyFolder.Visible = items is { Length: 0 };
+        PositionEmptyFolderMessage();
     }
+
+    private void PositionEmptyFolderMessage() =>
+        emptyFolder.Location = new Point(
+            files.Left + Math.Max(0, (files.Width - emptyFolder.Width) / 2),
+            files.Top + Math.Max(0, (files.Height - emptyFolder.Height) / 2));
 
     internal void SetSearch(string pattern, string query)
     {
