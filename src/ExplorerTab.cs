@@ -90,11 +90,14 @@ internal sealed class ExplorerTab : TabPage
         ? files.SelectedItems[0].Tag as FileSystemInfo
         : null;
 
+    private string[] GetSelectedListPaths() =>
+        files.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag)
+            .OfType<FileSystemInfo>().Select(entry => entry.FullName).ToArray();
+
     internal bool TryCopySelection()
     {
         string[] paths = files.Focused
-            ? files.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag)
-                .OfType<FileSystemInfo>().Select(entry => entry.FullName).ToArray()
+            ? GetSelectedListPaths()
             : tree.Focused && !IsThisPc && CurrentPath is { } path ? [path] : [];
         if (paths.Length == 0)
             return false;
@@ -277,6 +280,14 @@ internal sealed class ExplorerTab : TabPage
             }
         };
         files.ItemActivate += (_, _) => OpenSelectedEntry();
+        files.ItemDrag += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left || e.Item is not ListViewItem { Tag: FileSystemInfo entry } item)
+                return;
+
+            string[] paths = item.Selected ? GetSelectedListPaths() : [entry.FullName];
+            files.DoDragDrop(new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy);
+        };
         files.KeyDown += (_, e) =>
         {
             if (e.KeyData == Keys.Back && files.Focused)

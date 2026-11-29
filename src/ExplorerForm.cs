@@ -41,7 +41,6 @@ internal sealed class ExplorerForm : Form
     private readonly ToolStripMenuItem updateItem = new("최신 버전 업데이트");
     private readonly ToolStripMenuItem newWindowItem;
     private readonly ToolStripStatusLabel statusText = new();
-    private readonly string statePath = ExplorerSession.StoragePath;
     private readonly Stack<RecycledEntry> deletedEntries = new();
     private readonly Dictionary<string, FolderSort> folderSorts = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Windows.Forms.Timer folderSortCleanupTimer = new() { Interval = 60_000 };
@@ -52,7 +51,8 @@ internal sealed class ExplorerForm : Form
     private bool changingFiles;
     private static bool updating;
     private readonly ExplorerWindowContext windows;
-    private readonly bool newWindow;
+    private readonly ExplorerSession? session;
+    private readonly bool restoreSession;
     private readonly string? startingPath;
     private readonly ActiveFolderWatcher folderWatcher;
     private ExplorerTab? watchedTab;
@@ -60,16 +60,26 @@ internal sealed class ExplorerForm : Form
     private ExplorerTab? ActiveTab => tabs.SelectedTab as ExplorerTab;
     private static string AppVersion => Application.ProductVersion.Split('+', 2)[0];
 
-    internal ExplorerForm(ExplorerWindowContext windows, bool newWindow, string? startingPath)
+    internal ExplorerForm(ExplorerWindowContext windows, ExplorerSession? session, bool restoreSession, string? startingPath)
     {
         this.windows = windows;
-        this.newWindow = newWindow;
+        this.session = session;
+        this.restoreSession = restoreSession;
         this.startingPath = startingPath;
         folderWatcher = new ActiveFolderWatcher(this);
         Text = $"TinyExplorer v{AppVersion}";
         Icon = windowIcon;
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
+        if (restoreSession && session?.WindowPosition is { } position)
+        {
+            var location = new Point(position.X, position.Y);
+            if (Screen.AllScreens.Any(screen => screen.WorkingArea.Contains(location)))
+            {
+                StartPosition = FormStartPosition.Manual;
+                Location = location;
+            }
+        }
         MainMenuStrip = menu;
         BackColor = ExplorerColors.Chrome;
         ForeColor = ExplorerColors.Text;
@@ -91,7 +101,11 @@ internal sealed class ExplorerForm : Form
         };
         file.DropDownItems.Add(closeTab);
         file.DropDownItems.Add(new ToolStripSeparator());
-        file.DropDownItems.Add(new ToolStripMenuItem("종료", null, (_, _) => Close()));
+        file.DropDownItems.Add(new ToolStripMenuItem("종료", null, (_, _) =>
+        {
+            if (!updating)
+                windows.ExitApplication();
+        }));
         var view = new ToolStripMenuItem("보기");
         view.DropDownItems.Add(new ToolStripMenuItem("새로 고침", null, (_, _) => ActiveTab?.RefreshCurrentView(), Keys.F5));
         view.DropDownItems.Add(new ToolStripMenuItem("설정", null, (_, _) => ShowSettings()));
@@ -163,7 +177,6 @@ internal sealed class ExplorerForm : Form
 
     protected override void OnLoad(EventArgs e)
     {
-        var session = ExplorerSession.Read(statePath);
         foreach (string path in session?.Favorites ?? [])
         {
             if (!string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path))
@@ -183,19 +196,11 @@ internal sealed class ExplorerForm : Form
         int savedFontSize = session?.FontSize ?? DefaultFontSize;
         SetExplorerFont(savedFontSize is >= MinimumFontSize and <= MaximumFontSize ? savedFontSize : DefaultFontSize);
         ClientSize = new Size(ScalePixels(1000, DeviceDpi), ScalePixels(625, DeviceDpi));
-        if (!newWindow && session?.WindowPosition is { } position)
-        {
-            var location = new Point(position.X, position.Y);
-            // Leave the default centered placement if the saved title bar is no longer reachable.
-            var titleBar = new Rectangle(location, new Size(ScalePixels(120, DeviceDpi), ScalePixels(32, DeviceDpi)));
-            if (Screen.AllScreens.Any(screen => screen.WorkingArea.Contains(titleBar)))
-                Location = location;
-        }
-        if (newWindow && startingPath is not null && Path.IsPathFullyQualified(startingPath) && Directory.Exists(startingPath))
+        if (!restoreSession && startingPath is not null && Path.IsPathFullyQualified(startingPath) && Directory.Exists(startingPath))
         {
             AddTab(new TreeState(startingPath, [startingPath], DirectRoot: startingPath));
         }
-        else if (!newWindow && session is { Tabs.Length: > 0 })
+        else if (restoreSession && session is { Tabs.Length: > 0 })
         {
             foreach (TreeState? state in session.Tabs)
                 AddTab(state);
@@ -216,8 +221,8 @@ internal sealed class ExplorerForm : Form
         base.OnFormClosing(e);
         if (updating && e.CloseReason == CloseReason.UserClosing)
             e.Cancel = true;
-        if (!e.Cancel && tabs.PageCount > 0)
-            SaveSession();
+        if (!e.Cancel)
+            windows.SaveLastWindow();
     }
 
     internal void ApplyStartupInputMode(StartupInputMode mode) => mode.Apply(address.Handle);
@@ -234,7 +239,7 @@ internal sealed class ExplorerForm : Form
     private void OpenNewWindow()
     {
         if (!updating)
-            windows.OpenWindow(newWindow: true, startingPath: ActiveTab is { CanSearch: true } tab ? tab.CurrentPath : null);
+            windows.OpenWindow(this, ActiveTab is { CanSearch: true } tab ? tab.CurrentPath : null);
     }
 
     private async Task CheckForUpdateAsync()
@@ -310,17 +315,19 @@ internal sealed class ExplorerForm : Form
             UpdateSearchResults();
         }
         if (closeForUpdate)
-            Application.Exit();
+            windows.ExitApplication();
     }
 
-    private void SaveSession()
+    private void SaveSession() => windows.SaveSession();
+
+    internal ExplorerSession CaptureSession()
     {
         var states = tabs.Pages.Select(tab => tab.CaptureTreeState()).ToArray();
         Point location = WindowState == FormWindowState.Normal ? Location : RestoreBounds.Location;
         var position = new WindowPosition(location.X, location.Y);
-        new ExplorerSession(states, tabs.SelectedIndex, fontSize, hideHiddenItems, folderSorts, lastFolderSortCleanup,
-            position, [.. favorites])
-            .Save(statePath);
+        return new ExplorerSession(states, tabs.SelectedIndex, fontSize, hideHiddenItems,
+            new Dictionary<string, FolderSort>(folderSorts, StringComparer.OrdinalIgnoreCase),
+            lastFolderSortCleanup, position, [.. favorites]);
     }
 
     private void CleanFolderSorts()
