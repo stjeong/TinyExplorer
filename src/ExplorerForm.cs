@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text.Json;
@@ -51,7 +50,8 @@ internal sealed class ExplorerForm : Form
     private int fontSize = DefaultFontSize;
     private bool hideHiddenItems = true;
     private bool changingFiles;
-    private bool updating;
+    private static bool updating;
+    private readonly ExplorerWindowContext windows;
     private readonly bool newWindow;
     private readonly string? startingPath;
     private readonly ActiveFolderWatcher folderWatcher;
@@ -60,12 +60,9 @@ internal sealed class ExplorerForm : Form
     private ExplorerTab? ActiveTab => tabs.SelectedTab as ExplorerTab;
     private static string AppVersion => Application.ProductVersion.Split('+', 2)[0];
 
-    public ExplorerForm() : this(false, null)
+    internal ExplorerForm(ExplorerWindowContext windows, bool newWindow, string? startingPath)
     {
-    }
-
-    internal ExplorerForm(bool newWindow, string? startingPath)
-    {
+        this.windows = windows;
         this.newWindow = newWindow;
         this.startingPath = startingPath;
         folderWatcher = new ActiveFolderWatcher(this);
@@ -236,22 +233,15 @@ internal sealed class ExplorerForm : Form
 
     private void OpenNewWindow()
     {
-        try
-        {
-            var startInfo = new ProcessStartInfo(Application.ExecutablePath) { UseShellExecute = false };
-            startInfo.ArgumentList.Add("--new-window");
-            if (ActiveTab?.CanSearch == true && ActiveTab.CurrentPath is { } path)
-                startInfo.ArgumentList.Add(path);
-            using var process = Process.Start(startInfo);
-        }
-        catch (Win32Exception ex)
-        {
-            MessageBox.Show(this, ex.Message, "새 윈도우로 보기", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
+        if (!updating)
+            windows.OpenWindow(newWindow: true, startingPath: ActiveTab is { CanSearch: true } tab ? tab.CurrentPath : null);
     }
 
     private async Task CheckForUpdateAsync()
     {
+        if (updating)
+            return;
+
         updating = true;
         newWindowItem.Enabled = updateItem.Enabled = false;
         string? directory = null;
@@ -320,7 +310,7 @@ internal sealed class ExplorerForm : Form
             UpdateSearchResults();
         }
         if (closeForUpdate)
-            Close();
+            Application.Exit();
     }
 
     private void SaveSession()
