@@ -1,10 +1,10 @@
 using System.Runtime.InteropServices;
+using static TinyExplorer.ShellFileOperation;
 
 namespace TinyExplorer;
 
-internal sealed class RecycledEntry(string originalPath, RecycledEntry.IShellItem item)
+internal sealed class RecycledEntry(string originalPath, IShellItem item)
 {
-    private static readonly Guid FileOperationClass = new("3AD05575-8857-4850-9277-11B85BDB8E09");
     private static readonly Guid RecycleBinFolder = new("B7534046-3ECB-4C18-BE4E-64CD4CB7D6AC");
 
     private const uint NoConfirmation = 0x0010;
@@ -18,9 +18,8 @@ internal sealed class RecycledEntry(string originalPath, RecycledEntry.IShellIte
 
     internal static RecycledEntry? Recycle(string path, nint owner)
     {
-        Guid shellItemId = typeof(IShellItem).GUID;
-        SHCreateItemFromParsingName(path, 0, in shellItemId, out var source);
-        var operation = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(FileOperationClass, true)!)!;
+        var source = CreateItem(path);
+        var operation = CreateOperation();
         var result = new DeleteResult();
         try
         {
@@ -132,9 +131,6 @@ internal sealed class RecycledEntry(string originalPath, RecycledEntry.IShellIte
         }
     }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = false)]
-    private static extern void SHCreateItemFromParsingName(string path, nint bindContext, in Guid iid, out IShellItem item);
-
     [DllImport("shell32.dll", ExactSpelling = true, PreserveSig = false)]
     private static extern void SHGetIDListFromObject([MarshalAs(UnmanagedType.IUnknown)] object source, out nint id);
 
@@ -146,9 +142,6 @@ internal sealed class RecycledEntry(string originalPath, RecycledEntry.IShellIte
 
     [DllImport("shell32.dll", ExactSpelling = true, PreserveSig = false)]
     private static extern void SHBindToObject(nint folder, nint id, nint bindContext, in Guid iid, out IShellFolder result);
-
-    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IShellItem;
 
     [ComImport, Guid("000214E6-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IShellFolder
@@ -188,53 +181,6 @@ internal sealed class RecycledEntry(string originalPath, RecycledEntry.IShellIte
         public int Show;
         public uint HotKey;
         public nint Icon;
-    }
-
-    [ComImport, Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileOperation
-    {
-        // Unused members preserve the Windows COM vtable slots.
-        void Advise();
-        void Unadvise();
-        void SetOperationFlags(uint flags);
-        void SetProgressMessage();
-        void SetProgressDialog();
-        void SetProperties();
-        void SetOwnerWindow(nint owner);
-        void ApplyPropertiesToItem();
-        void ApplyPropertiesToItems();
-        void RenameItem();
-        void RenameItems();
-        void MoveItem();
-        void MoveItems();
-        void CopyItem();
-        void CopyItems();
-        void DeleteItem(IShellItem item, IFileOperationProgressSink sink);
-        void DeleteItems();
-        void NewItem();
-        void PerformOperations();
-        void GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
-    }
-
-    [ComVisible(true), Guid("04B0F1A7-9490-44BC-96E1-4296A31252E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileOperationProgressSink
-    {
-        void StartOperations();
-        void FinishOperations(int result);
-        void PreRenameItem(uint flags, IShellItem item, nint name);
-        void PostRenameItem(uint flags, IShellItem item, nint name, int result, IShellItem? created);
-        void PreMoveItem(uint flags, IShellItem item, IShellItem destination, nint name);
-        void PostMoveItem(uint flags, IShellItem item, IShellItem destination, nint name, int result, IShellItem? created);
-        void PreCopyItem(uint flags, IShellItem item, IShellItem destination, nint name);
-        void PostCopyItem(uint flags, IShellItem item, IShellItem destination, nint name, int result, IShellItem? created);
-        void PreDeleteItem(uint flags, IShellItem item);
-        void PostDeleteItem(uint flags, IShellItem item, int result, IShellItem? created);
-        void PreNewItem(uint flags, IShellItem destination, nint name);
-        void PostNewItem(uint flags, IShellItem destination, nint name, nint template, uint attributes, int result, IShellItem? created);
-        void UpdateProgress(uint total, uint completed);
-        void ResetTimer();
-        void PauseTimer();
-        void ResumeTimer();
     }
 
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]

@@ -32,7 +32,9 @@ internal sealed class ExplorerTab : TabPage
     private readonly ContextMenuStrip folderMenu = new();
     private readonly ToolStripMenuItem toggleFavorite = new();
     private readonly ToolStripMenuItem newFolder = new("새 폴더");
+    private readonly ToolStripMenuItem newTextDocument = new("새 텍스트 문서");
     private readonly ToolStripMenuItem openWith = new("Open with");
+    private readonly ToolStripMenuItem copyAsPath = new("Copy as path");
     private readonly ToolStripSeparator newFolderSeparator = new();
     private readonly IReadOnlySet<string> favorites;
     private readonly Icon? folderIcon = ShellIcons.LoadFolder();
@@ -81,11 +83,35 @@ internal sealed class ExplorerTab : TabPage
     internal string Status { get; private set; } = "드라이브를 선택하세요.";
     internal bool CanSearch => tree.SelectedNode is { Tag: string } node && node != thisPcNode;
     internal bool IsThisPc => tree.SelectedNode == thisPcNode;
+    internal bool CanPaste => CanSearch && (files.Focused || tree.Focused);
     internal int? FilteredFileCount => CanSearch && HasActiveSearch ? files.Items.Count : null;
     private bool HasActiveSearch => searchPattern != "*" || searchTerm.Length > 0;
     internal FileSystemInfo? SelectedListEntry => files.Focused && files.SelectedItems.Count == 1
         ? files.SelectedItems[0].Tag as FileSystemInfo
         : null;
+
+    internal bool TryCopySelection()
+    {
+        string[] paths = files.Focused
+            ? files.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag)
+                .OfType<FileSystemInfo>().Select(entry => entry.FullName).ToArray()
+            : tree.Focused && !IsThisPc && CurrentPath is { } path ? [path] : [];
+        if (paths.Length == 0)
+            return false;
+
+        try
+        {
+            using var effect = new MemoryStream(BitConverter.GetBytes((int)DragDropEffects.Copy));
+            var data = new DataObject(DataFormats.FileDrop, paths);
+            data.SetData("Preferred DropEffect", autoConvert: false, effect);
+            Clipboard.SetDataObject(data, copy: true);
+        }
+        catch (ExternalException ex)
+        {
+            MessageBox.Show(FindForm(), ex.Message, "복사", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        return true;
+    }
 
     internal string? GetAdjacentFilePath()
     {
@@ -182,17 +208,24 @@ internal sealed class ExplorerTab : TabPage
             if (folderMenu.Tag is string path)
                 ToggleFavoriteRequested?.Invoke(Path.TrimEndingDirectorySeparator(path));
         };
-        newFolder.Click += (_, _) =>
+        newFolder.Click += (_, _) => CreateEntry(textDocument: false);
+        newTextDocument.Click += (_, _) => CreateEntry(textDocument: true);
+        copyAsPath.Click += (_, _) =>
         {
-            if (!CanSearch || CurrentPath is not { } parentPath || FindForm() is not { } owner)
+            if (copyAsPath.Tag is not string itemPath)
                 return;
 
-            using var dialog = new NewFolderForm(parentPath, files.Font);
-            if (dialog.ShowDialog(owner) == DialogResult.OK)
-                RefreshFolder();
+            try
+            {
+                Clipboard.SetText(itemPath);
+            }
+            catch (ExternalException ex)
+            {
+                MessageBox.Show(FindForm(), ex.Message, "복사", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         };
         folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, new ToolStripSeparator(), toggleFavorite,
-            openWith, newFolderSeparator, newFolder]);
+            openWith, copyAsPath, newFolderSeparator, newFolder, newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Right || e.Node is not { Tag: string path } node || node == thisPcNode)
@@ -278,14 +311,26 @@ internal sealed class ExplorerTab : TabPage
         folderMenu.Tag = path;
         bool fromList = source == files;
         foreach (ToolStripItem item in folderMenu.Items)
-            item.Available = item == newFolder ? fromList : path is not null;
+            item.Available = item == newFolder || item == newTextDocument ? fromList : path is not null;
         openWith.Available = file is not null;
+        copyAsPath.Tag = file?.FullName ?? path;
+        copyAsPath.Available = copyAsPath.Tag is string;
         newFolderSeparator.Available = fromList && (path is not null || file is not null);
         PopulateOpenWith(file);
         if (path is not null)
             toggleFavorite.Text = favorites.Contains(Path.TrimEndingDirectorySeparator(path))
                 ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
         folderMenu.Show(source, location);
+    }
+
+    private void CreateEntry(bool textDocument)
+    {
+        if (!CanSearch || CurrentPath is not { } parentPath || FindForm() is not { } owner)
+            return;
+
+        using var dialog = new NewEntryForm(parentPath, files.Font, textDocument);
+        if (dialog.ShowDialog(owner) == DialogResult.OK)
+            RefreshFolder();
     }
 
     private void PopulateOpenWith(FileInfo? file)

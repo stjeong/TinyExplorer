@@ -428,6 +428,16 @@ internal sealed class ExplorerForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.C) && ActiveTab?.TryCopySelection() == true)
+            return true;
+
+        if (keyData == (Keys.Control | Keys.V) && ActiveTab is { CanPaste: true, CurrentPath: { } destination })
+        {
+            if (!changingFiles)
+                PasteFiles(destination);
+            return true;
+        }
+
         if (keyData == Keys.Enter && address.Focused)
         {
             OpenAddress();
@@ -460,6 +470,32 @@ internal sealed class ExplorerForm : Form
         }
 
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void PasteFiles(string destination)
+    {
+        changingFiles = true;
+        try
+        {
+            string[] sources = Clipboard.GetFileDropList().OfType<string>().ToArray();
+            if (sources.Length == 0)
+                return;
+
+            ShellFileOperation.Copy(sources, destination, Handle);
+            foreach (ExplorerTab tab in tabs.Pages)
+            {
+                if (string.Equals(tab.CurrentPath, destination, StringComparison.OrdinalIgnoreCase))
+                    tab.RefreshCurrentView();
+            }
+        }
+        catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, ex.Message, "붙여넣기", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            changingFiles = false;
+        }
     }
 
     private void DeleteEntry(ExplorerTab tab, FileSystemInfo entry)
