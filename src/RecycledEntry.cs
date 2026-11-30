@@ -10,9 +10,14 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
     private const uint NoConfirmation = 0x0010;
     private const uint NoErrorUi = 0x0400;
     private const uint WarnBeforePermanentDelete = 0x4000;
+    private const uint ShowElevationPrompt = 0x00040000;
     private const uint RecycleOnDelete = 0x00080000;
     private const uint EarlyFailure = 0x00100000;
     private const uint AddUndoRecord = 0x20000000;
+    private const int SourceAccessDenied = unchecked((int)0x80270021);
+    private const int AccessDenied = unchecked((int)0x80070005);
+    private const int ShellUserCancelled = unchecked((int)0x80270000);
+    private const int UserCancelled = unchecked((int)0x800704C7);
 
     internal string OriginalPath { get; } = originalPath;
 
@@ -24,18 +29,29 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
         try
         {
             operation.SetOwnerWindow(owner);
-            operation.SetOperationFlags(NoConfirmation | NoErrorUi | WarnBeforePermanentDelete |
+            operation.SetOperationFlags(NoConfirmation | NoErrorUi | WarnBeforePermanentDelete | ShowElevationPrompt |
                 RecycleOnDelete | EarlyFailure | AddUndoRecord);
             operation.DeleteItem(source, result);
             operation.PerformOperations();
             operation.GetAnyOperationsAborted(out bool aborted);
             if (result.RecycledItem is { } recycledItem)
                 return new RecycledEntry(path, recycledItem);
+            if (result.DeleteError is ShellUserCancelled or UserCancelled)
+                return null;
             if (aborted && result.DeleteError == 0)
                 return null;
             if (result.DeleteError < 0)
                 Marshal.ThrowExceptionForHR(result.DeleteError);
             throw new IOException("Windows 휴지통에서 삭제된 항목을 확인할 수 없습니다.");
+        }
+        catch (COMException ex) when (ex.HResult is ShellUserCancelled or UserCancelled)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex.HResult is SourceAccessDenied or AccessDenied)
+        {
+            throw new UnauthorizedAccessException(
+                "Windows가 항목의 삭제 권한을 거부했습니다. 폴더와 상위 폴더의 보안 권한을 확인하세요.", ex);
         }
         finally
         {
