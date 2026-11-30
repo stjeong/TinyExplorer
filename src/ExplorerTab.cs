@@ -297,6 +297,22 @@ internal sealed class ExplorerTab : TabPage
         };
         files.KeyDown += (_, e) =>
         {
+            if (e.KeyData == (Keys.Control | Keys.A) && files.Focused)
+            {
+                e.SuppressKeyPress = true;
+                files.BeginUpdate();
+                try
+                {
+                    foreach (ListViewItem item in files.Items)
+                        item.Selected = true;
+                }
+                finally
+                {
+                    files.EndUpdate();
+                }
+                return;
+            }
+
             if (e.KeyData == Keys.Back && files.Focused)
             {
                 e.SuppressKeyPress = true;
