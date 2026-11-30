@@ -86,13 +86,15 @@ internal sealed class ExplorerTab : TabPage
     internal bool CanPaste => CanSearch && (files.Focused || tree.Focused);
     internal int? FilteredFileCount => CanSearch && HasActiveSearch ? files.Items.Count : null;
     private bool HasActiveSearch => searchPattern != "*" || searchTerm.Length > 0;
-    internal FileSystemInfo? SelectedListEntry => files.Focused && files.SelectedItems.Count == 1
-        ? files.SelectedItems[0].Tag as FileSystemInfo
-        : null;
+    internal FileSystemInfo[] GetFocusedListSelection() => files.Focused
+        ? GetSelectedListEntries().ToArray()
+        : [];
 
-    private string[] GetSelectedListPaths() =>
+    private IEnumerable<FileSystemInfo> GetSelectedListEntries() =>
         files.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag)
-            .OfType<FileSystemInfo>().Select(entry => entry.FullName).ToArray();
+            .OfType<FileSystemInfo>();
+
+    private string[] GetSelectedListPaths() => GetSelectedListEntries().Select(entry => entry.FullName).ToArray();
 
     internal bool TryCopySelection()
     {
@@ -122,8 +124,13 @@ internal sealed class ExplorerTab : TabPage
             return null;
 
         int index = files.SelectedIndices[0];
-        int neighbor = index + 1 < files.Items.Count ? index + 1 : index - 1;
-        return (files.Items[neighbor]?.Tag as FileSystemInfo)?.FullName;
+        for (int next = index + 1; next < files.Items.Count; next++)
+        {
+            if (files.Items[next] is { Selected: false, Tag: FileSystemInfo entry })
+                return entry.FullName;
+        }
+
+        return index > 0 ? (files.Items[index - 1].Tag as FileSystemInfo)?.FullName : null;
     }
 
     internal ExplorerTab(bool hideHiddenItems, Dictionary<string, FolderSort> folderSorts, IReadOnlySet<string> favorites)

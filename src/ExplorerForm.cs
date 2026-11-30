@@ -456,10 +456,11 @@ internal sealed class ExplorerForm : Form
             tabs.MoveSelection((keyData & Keys.Shift) != 0))
             return true;
 
-        if (keyData == Keys.Delete && ActiveTab is { SelectedListEntry: { } entry } tab)
+        if (keyData == Keys.Delete && ActiveTab is { } tab &&
+            tab.GetFocusedListSelection() is { Length: > 0 } entries)
         {
             if (!changingFiles)
-                DeleteEntry(tab, entry);
+                DeleteEntries(tab, entries);
             return true;
         }
 
@@ -500,28 +501,49 @@ internal sealed class ExplorerForm : Form
         }
     }
 
-    private void DeleteEntry(ExplorerTab tab, FileSystemInfo entry)
+    private void DeleteEntries(ExplorerTab tab, FileSystemInfo[] entries)
     {
         string? nextPath = tab.GetAdjacentFilePath();
         changingFiles = true;
         try
         {
-            string question = entry is DirectoryInfo
-                ? $"‘{entry.Name}’ 폴더와 그 안의 모든 항목을 휴지통으로 이동하시겠습니까?"
-                : $"‘{entry.Name}’ 파일을 휴지통으로 이동하시겠습니까?";
+            string question = entries.Length > 1
+                ? $"선택한 항목 {entries.Length:N0}개(폴더의 하위 항목 포함)를 휴지통으로 이동하시겠습니까?"
+                : entries[0] is DirectoryInfo
+                    ? $"‘{entries[0].Name}’ 폴더와 그 안의 모든 항목을 휴지통으로 이동하시겠습니까?"
+                    : $"‘{entries[0].Name}’ 파일을 휴지통으로 이동하시겠습니까?";
             if (MessageBox.Show(this, question, "삭제 확인", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes)
                 return;
 
-            if (RecycledEntry.Recycle(entry.FullName, Handle) is not { } recycled)
-                return;
+            var failures = new List<string>();
+            bool movedAny = false;
+            foreach (FileSystemInfo entry in entries)
+            {
+                try
+                {
+                    if (RecycledEntry.Recycle(entry.FullName, Handle) is not { } recycled)
+                        break;
 
-            deletedEntries.Push(recycled);
-            RefreshContainingFolder(entry.FullName, tab, nextPath);
-        }
-        catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
-        {
-            MessageBox.Show(this, ex.Message, "휴지통으로 이동하지 못했습니다", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    deletedEntries.Push(recycled);
+                    movedAny = true;
+                }
+                catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
+                {
+                    failures.Add($"{entry.Name} — {ex.Message}");
+                }
+            }
+
+            if (movedAny)
+                RefreshContainingFolder(entries[0].FullName, tab, nextPath);
+            if (failures.Count > 0)
+            {
+                string details = string.Join(Environment.NewLine, failures.Take(8));
+                if (failures.Count > 8)
+                    details += $"{Environment.NewLine}외 {failures.Count - 8:N0}개";
+                MessageBox.Show(this, details, "휴지통으로 이동하지 못했습니다",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
         finally
         {
