@@ -16,7 +16,12 @@ internal sealed class ExplorerForm : Form
     private readonly ToolStripMenuItem tabFavoriteItem = new();
     private readonly HashSet<string> favorites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon windowIcon = new(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
-    private readonly TextBox address = new() { AccessibleName = "폴더 경로" };
+    private readonly TextBox address = new()
+    {
+        AccessibleName = "폴더 경로",
+        AutoCompleteMode = AutoCompleteMode.Suggest,
+        AutoCompleteSource = AutoCompleteSource.FileSystemDirectories
+    };
     private readonly MenuStrip menu = new();
     private readonly TextBox fileFilter = new()
     {
@@ -557,10 +562,10 @@ internal sealed class ExplorerForm : Form
 
     private void ApplyDpi(int dpi)
     {
-        menu.Font = Font;
+        MenuLayout.ApplyDpi(menu, Font, dpi);
         status.Font = Font;
-        favoritesMenu.Font = Font;
-        tabContextMenu.Font = Font;
+        MenuLayout.ApplyDpi(favoritesMenu, Font, dpi);
+        MenuLayout.ApplyDpi(tabContextMenu, Font, dpi);
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);

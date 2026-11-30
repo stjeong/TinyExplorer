@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 namespace TinyExplorer;
 
@@ -84,7 +85,16 @@ internal sealed class ExplorerTabs : TabControl
 
         TabPage page = TabPages[e.Index];
         Rectangle bounds = GetTabRect(e.Index);
-        Graphics graphics = e.Graphics;
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return;
+
+        using BufferedGraphics frame = BufferedGraphicsManager.Current.Allocate(e.Graphics, bounds);
+        DrawTab(frame.Graphics, page, bounds, e.Index);
+        frame.Render();
+    }
+
+    private void DrawTab(Graphics graphics, TabPage page, Rectangle bounds, int index)
+    {
         using var background = new SolidBrush(ExplorerColors.Chrome);
         graphics.FillRectangle(background, bounds);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -93,11 +103,11 @@ internal sealed class ExplorerTabs : TabControl
         {
             DrawButton(graphics, page, button, plus: true);
             DrawFavoritesButton(graphics, GetFavoritesBounds(bounds));
-            DrawDropMarker(graphics, bounds, e.Index);
+            DrawDropMarker(graphics, bounds, index);
             return;
         }
 
-        bool selected = SelectedIndex == e.Index;
+        bool selected = SelectedIndex == index;
         var shape = Rectangle.Inflate(bounds, -Px(2), 0);
         shape.Y += Px(3);
         shape.Height -= Px(3) + 1;
@@ -133,7 +143,7 @@ internal sealed class ExplorerTabs : TabControl
         string title = string.IsNullOrEmpty(page.Text) ? "내 PC" : page.Text;
         graphics.DrawString(title, Font, textBrush, textBounds, textFormat);
         DrawButton(graphics, page, button, plus: false);
-        DrawDropMarker(graphics, bounds, e.Index);
+        DrawDropMarker(graphics, bounds, index);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -171,7 +181,7 @@ internal sealed class ExplorerTabs : TabControl
             pressedButton = button;
             SetHoveredButton(button);
             Capture = true;
-            Invalidate();
+            InvalidateTab(button.Page);
             return;
         }
 
@@ -180,7 +190,7 @@ internal sealed class ExplorerTabs : TabControl
             bool activate = HitButton(MousePositionInClient(message.LParam)) == pressed;
             pressedButton = null;
             Capture = false;
-            Invalidate();
+            InvalidateTab(pressed.Page);
             if (activate)
             {
                 if (pressed.Favorites)
@@ -228,7 +238,11 @@ internal sealed class ExplorerTabs : TabControl
 
         if (message.Msg == CaptureChanged)
         {
-            pressedButton = null;
+            if (pressedButton is { } captured)
+            {
+                pressedButton = null;
+                InvalidateTab(captured.Page);
+            }
             ClearDrag();
         }
         base.WndProc(ref message);
@@ -255,12 +269,7 @@ internal sealed class ExplorerTabs : TabControl
             SetHoveredButton(null);
         }
 
-        int? next = FindDropIndex(location);
-        if (dropIndex != next)
-        {
-            dropIndex = next;
-            Invalidate();
-        }
+        SetDropIndex(FindDropIndex(location));
     }
 
     private int? FindDropIndex(Point location)
@@ -282,8 +291,20 @@ internal sealed class ExplorerTabs : TabControl
     {
         dragPage = null;
         dragging = false;
-        dropIndex = null;
-        Invalidate();
+        SetDropIndex(null);
+    }
+
+    private void SetDropIndex(int? index)
+    {
+        if (dropIndex == index)
+            return;
+
+        int? previous = dropIndex;
+        dropIndex = index;
+        if (previous is { } oldIndex)
+            InvalidateTab(oldIndex);
+        if (index is { } newIndex)
+            InvalidateTab(newIndex);
     }
 
     private void MovePage(ExplorerTab page, int insertionIndex)
@@ -361,9 +382,35 @@ internal sealed class ExplorerTabs : TabControl
     {
         if (button == hoveredButton)
             return;
+        TabPage? previousPage = hoveredButton?.Page;
         hoveredButton = button;
-        Invalidate();
+        if (previousPage is not null)
+            InvalidateTab(previousPage);
+        if (button is { } next && next.Page != previousPage)
+            InvalidateTab(next.Page);
     }
+
+    private void InvalidateTab(TabPage page) => InvalidateTab(TabPages.IndexOf(page));
+
+    private void InvalidateTab(int index)
+    {
+        if (!IsHandleCreated || index < 0 || index >= TabCount)
+            return;
+
+        Rectangle bounds = GetTabRect(index);
+        var rect = new NativeRect(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        // Each owner-drawn header paints its own background in the buffer.
+        InvalidateRect(Handle, ref rect, false);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect(int left, int top, int right, int bottom)
+    {
+        public int Left = left, Top = top, Right = right, Bottom = bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool InvalidateRect(nint window, ref NativeRect bounds, bool erase);
 
     private void DrawButton(Graphics graphics, TabPage page, Rectangle button, bool plus)
     {
@@ -432,7 +479,8 @@ internal sealed class ExplorerTabs : TabControl
         graphics.DrawPolygon(outline, points);
         var countBounds = Rectangle.FromLTRB(centerX + radius + Px(4), bounds.Top, bounds.Right, bounds.Bottom);
         TextRenderer.DrawText(graphics, $"({favoriteCount})", Font, countBounds, textColor,
-            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.PreserveGraphicsTranslateTransform);
     }
 
     private readonly record struct TabButton(TabPage Page, bool Favorites = false);

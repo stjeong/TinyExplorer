@@ -27,6 +27,7 @@ internal static class Program
             (_, _) => ui.Post(_ => windows.ActivateWindow(), null), null, Timeout.Infinite, false);
         try
         {
+            using var hotKey = new ExplorerHotKey(windows.ActivateWindow);
             Application.Run(windows);
         }
         finally

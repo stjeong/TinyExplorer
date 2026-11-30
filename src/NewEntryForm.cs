@@ -11,6 +11,8 @@ internal sealed class NewEntryForm : Form
     private readonly string parentPath;
     private readonly bool textDocument;
 
+    internal string? CreatedPath { get; private set; }
+
     internal NewEntryForm(string parentPath, Font font, bool textDocument)
     {
         this.parentPath = parentPath;
@@ -94,6 +96,7 @@ internal sealed class NewEntryForm : Form
             {
                 Directory.CreateDirectory(path);
             }
+            CreatedPath = path;
             DialogResult = DialogResult.OK;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)

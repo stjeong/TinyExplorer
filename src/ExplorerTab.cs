@@ -331,6 +331,7 @@ internal sealed class ExplorerTab : TabPage
         if (path is not null)
             toggleFavorite.Text = favorites.Contains(Path.TrimEndingDirectorySeparator(path))
                 ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
+        MenuLayout.ApplyDpi(folderMenu, files.Font, dpi);
         folderMenu.Show(source, location);
     }
 
@@ -340,8 +341,8 @@ internal sealed class ExplorerTab : TabPage
             return;
 
         using var dialog = new NewEntryForm(parentPath, files.Font, textDocument);
-        if (dialog.ShowDialog(owner) == DialogResult.OK)
-            RefreshFolder();
+        if (dialog.ShowDialog(owner) == DialogResult.OK && dialog.CreatedPath is { } createdPath)
+            RefreshFolder(createdPath, expandParent: !textDocument);
     }
 
     private void PopulateOpenWith(FileInfo? file)
@@ -440,7 +441,7 @@ internal sealed class ExplorerTab : TabPage
         ApplyEntryIcons();
         PositionEmptyFolderMessage();
         driveOverview.ApplyDpi(dpi);
-        folderMenu.Font = Font;
+        MenuLayout.ApplyDpi(folderMenu, explorerFont, dpi);
         files.Columns[0].Width = ColumnWidth(300);
         files.Columns[1].Width = ColumnWidth(100);
         files.Columns[2].Width = ColumnWidth(185);
@@ -517,7 +518,7 @@ internal sealed class ExplorerTab : TabPage
             tree.SelectedNode = node.Parent ?? thisPcNode;
     }
 
-    internal void RefreshFolder(string? selectPath = null)
+    internal void RefreshFolder(string? selectPath = null, bool expandParent = false)
     {
         if (tree.SelectedNode is not { } node || node == thisPcNode)
         {
@@ -529,7 +530,7 @@ internal sealed class ExplorerTab : TabPage
         }
         else
         {
-            ShowLocation(node, selectPath is null ? null : new FileSelection([selectPath], selectPath));
+            ShowLocation(node, selectPath is null ? null : new FileSelection([selectPath], selectPath, ExpandParent: expandParent));
         }
     }
 
@@ -542,7 +543,7 @@ internal sealed class ExplorerTab : TabPage
         }
 
         FileSelection? selection = selectionAfterLoad;
-        if (files.SelectedItems.Count > 0)
+        if (selection is null && files.SelectedItems.Count > 0)
         {
             var paths = files.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag)
                 .OfType<FileSystemInfo>().Select(entry => entry.FullName).ToArray();
@@ -904,6 +905,8 @@ internal sealed class ExplorerTab : TabPage
                 BeginFileRows();
             FolderSort sort = GetSort(path);
             ReplaceTreeChildren(node, folders);
+            if (selection is { ExpandParent: true })
+                node.Expand();
             entrySorter.Sort = sort;
             files.ListViewItemSorter = entrySorter;
             ListViewSortHeader.Set(files, sort);
@@ -1017,11 +1020,14 @@ internal sealed class ExplorerTab : TabPage
         if (node.Nodes.Cast<TreeNode>().SequenceEqual(children))
             return;
 
+        bool wasExpanded = node.IsExpanded;
         tree.BeginUpdate();
         try
         {
             node.Nodes.Clear();
             node.Nodes.AddRange(children);
+            if (wasExpanded && children.Length > 0)
+                node.Expand();
         }
         finally
         {
@@ -1160,7 +1166,7 @@ internal sealed class ExplorerTab : TabPage
         EntryRenamed?.Invoke(entry, destination);
     }
 
-    private readonly record struct FileSelection(string[] Paths, string FocusedPath, int? RowsAbove = null);
+    private readonly record struct FileSelection(string[] Paths, string FocusedPath, int? RowsAbove = null, bool ExpandParent = false);
 
     private void SelectFirstFileRow()
     {
