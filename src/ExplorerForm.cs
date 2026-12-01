@@ -13,6 +13,7 @@ internal sealed class ExplorerForm : Form
     private readonly ExplorerTabs tabs = new();
     private readonly ContextMenuStrip favoritesMenu = new();
     private readonly ContextMenuStrip tabContextMenu = new();
+    private readonly ContextMenuStrip addressMenu = new();
     private readonly ToolStripMenuItem tabFavoriteItem = new();
     private readonly HashSet<string> favorites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon windowIcon = new(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
@@ -158,6 +159,10 @@ internal sealed class ExplorerForm : Form
                 ToggleFavorite(path);
         };
         tabContextMenu.Items.Add(tabFavoriteItem);
+        var openAddressInTerminal = new ToolStripMenuItem("터미널에서 열기");
+        openAddressInTerminal.Click += (_, _) => OpenAddressInTerminal();
+        addressMenu.Items.Add(openAddressInTerminal);
+        addressLabel.ContextMenuStrip = addressMenu;
     }
 
     private static TableLayoutPanel CreateField(TextBox input)
@@ -368,6 +373,7 @@ internal sealed class ExplorerForm : Form
             folderSortCleanupTimer.Dispose();
             favoritesMenu.Dispose();
             tabContextMenu.Dispose();
+            addressMenu.Dispose();
         }
         base.Dispose(disposing);
         if (disposing)
@@ -598,6 +604,7 @@ internal sealed class ExplorerForm : Form
         status.Font = Font;
         MenuLayout.ApplyDpi(favoritesMenu, Font, dpi);
         MenuLayout.ApplyDpi(tabContextMenu, Font, dpi);
+        MenuLayout.ApplyDpi(addressMenu, Font, dpi);
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
@@ -695,17 +702,43 @@ internal sealed class ExplorerForm : Form
             ShowFolderOpenError(path, "즐겨 찾기");
     }
 
-    private void OpenAddress()
+    private static string? ParseAddress(string input)
     {
-        string input = address.Text.Trim();
-        string? path = null;
         try
         {
             if (Path.IsPathFullyQualified(input))
-                path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(input));
+                return Path.TrimEndingDirectorySeparator(Path.GetFullPath(input));
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { }
+        return null;
+    }
 
+    private void OpenAddressInTerminal()
+    {
+        string input = address.Text.Trim();
+        string? path = ParseAddress(input);
+        if (path is null || !Directory.Exists(path))
+        {
+            MessageBox.Show(this, $"경로의 폴더를 찾을 수 없습니다.\n{input}", "터미널에서 열기",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        try
+        {
+            ExplorerTab.StartTerminal(path);
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"터미널을 열 수 없습니다.\n{ex.Message}", "터미널에서 열기",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void OpenAddress()
+    {
+        string input = address.Text.Trim();
+        string? path = ParseAddress(input);
         if (path is null)
         {
             MessageBox.Show(this, "전체 폴더 경로를 입력하세요.", "폴더 경로",

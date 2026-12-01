@@ -449,25 +449,30 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
+    internal static void StartTerminal(string path)
+    {
+        string alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Microsoft", "WindowsApps", "wt.exe");
+        // Keep folder names out of Terminal's command parser, where semicolons separate commands.
+        var terminal = new ProcessStartInfo(alias) { WorkingDirectory = path };
+        terminal.ArgumentList.Add("-d");
+        terminal.ArgumentList.Add(".");
+        try
+        {
+            using var process = Process.Start(terminal);
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
+        {
+            string powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            using var process = Process.Start(new ProcessStartInfo(powershell) { WorkingDirectory = path });
+        }
+    }
+
     private void OpenInTerminal(string path)
     {
         try
         {
-            string alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Microsoft", "WindowsApps", "wt.exe");
-            // Keep folder names out of Terminal's command parser, where semicolons separate commands.
-            var terminal = new ProcessStartInfo(alias) { WorkingDirectory = path };
-            terminal.ArgumentList.Add("-d");
-            terminal.ArgumentList.Add(".");
-            try
-            {
-                using var process = Process.Start(terminal);
-            }
-            catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
-            {
-                string powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-                using var process = Process.Start(new ProcessStartInfo(powershell) { WorkingDirectory = path });
-            }
+            StartTerminal(path);
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
         {
