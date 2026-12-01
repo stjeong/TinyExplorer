@@ -446,6 +446,13 @@ internal sealed class ExplorerForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        // Ctrl+F4 closes the tab like Ctrl+W, the close tab item's own shortcut.
+        if (keyData == (Keys.Control | Keys.F4))
+        {
+            closeTab.PerformClick();
+            return true;
+        }
+
         if (keyData == (Keys.Control | Keys.C) && ActiveTab?.TryCopySelection() == true)
             return true;
 

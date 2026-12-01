@@ -453,10 +453,16 @@ internal sealed class ExplorerTab : TabPage
     {
         string alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Microsoft", "WindowsApps", "wt.exe");
+        string folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+        string title = folderName.Length > 0 ? folderName : path;
         // Keep folder names out of Terminal's command parser, where semicolons separate commands.
         var terminal = new ProcessStartInfo(alias) { WorkingDirectory = path };
         terminal.ArgumentList.Add("-d");
         terminal.ArgumentList.Add(".");
+        terminal.ArgumentList.Add("--title");
+        terminal.ArgumentList.Add(title.Replace(";", @"\;"));
+        // Stop the shell (cmd sets its own title) from replacing the tab title.
+        terminal.ArgumentList.Add("--suppressApplicationTitle");
         try
         {
             using var process = Process.Start(terminal);
@@ -464,7 +470,11 @@ internal sealed class ExplorerTab : TabPage
         catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
         {
             string powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-            using var process = Process.Start(new ProcessStartInfo(powershell) { WorkingDirectory = path });
+            var fallback = new ProcessStartInfo(powershell) { WorkingDirectory = path };
+            fallback.ArgumentList.Add("-NoExit");
+            fallback.ArgumentList.Add("-Command");
+            fallback.ArgumentList.Add($"$Host.UI.RawUI.WindowTitle = '{title.Replace("'", "''")}'");
+            using var process = Process.Start(fallback);
         }
     }
 
