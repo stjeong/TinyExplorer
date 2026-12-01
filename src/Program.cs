@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 namespace TinyExplorer;
 
@@ -28,6 +29,7 @@ internal static class Program
         try
         {
             using var hotKey = new ExplorerHotKey(windows.ActivateWindow);
+            windows.StartUpdateChecks();
             Application.Run(windows);
         }
         finally
@@ -46,9 +48,49 @@ internal static class Program
 internal sealed class ExplorerWindowContext : ApplicationContext
 {
     private readonly HashSet<ExplorerForm> windows = [];
+    private readonly System.Windows.Forms.Timer sessionSaveTimer = new() { Interval = 500 };
+    private readonly System.Windows.Forms.Timer updateCheckTimer = new() { Interval = (int)TimeSpan.FromDays(1).TotalMilliseconds };
+    private readonly CancellationTokenSource updateCheckLifetime = new();
     private ExplorerForm? activeWindow;
+    private Version? availableUpdate;
     private bool restoring;
     private bool exiting;
+
+    internal ExplorerWindowContext()
+    {
+        sessionSaveTimer.Tick += (_, _) => SaveSession();
+        updateCheckTimer.Tick += (_, _) => StartUpdateChecks();
+    }
+
+    internal void StartUpdateChecks() => _ = CheckForUpdateAsync();
+
+    private async Task CheckForUpdateAsync()
+    {
+        updateCheckTimer.Stop();
+        CancellationToken cancellationToken = updateCheckLifetime.Token;
+        try
+        {
+            Version installed = typeof(ExplorerForm).Assembly.GetName().Version!;
+            ExplorerUpdate? update = await ExplorerUpdate.FindLatestAsync(installed, ExplorerUpdate.IsPackaged, cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                return;
+
+            availableUpdate = update?.Version;
+            foreach (ExplorerForm form in windows)
+                form.SetAvailableUpdate(availableUpdate);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or
+            JsonException or KeyNotFoundException or FormatException or InvalidOperationException or OperationCanceledException)
+        {
+            // Keep the last successful result and try again at the next interval.
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+        finally
+        {
+            if (!cancellationToken.IsCancellationRequested)
+                updateCheckTimer.Start();
+        }
+    }
 
     internal void RestoreWindows(StartupInputMode? inputMode)
     {
@@ -75,6 +117,7 @@ internal sealed class ExplorerWindowContext : ApplicationContext
     private void ShowWindow(ExplorerSession? session, string? startingPath, bool restore, StartupInputMode? inputMode)
     {
         var form = new ExplorerForm(this, session, restore, startingPath);
+        form.SetAvailableUpdate(availableUpdate);
         if (inputMode is { } mode)
             form.Shown += (_, _) => form.ApplyStartupInputMode(mode);
         windows.Add(form);
@@ -104,11 +147,33 @@ internal sealed class ExplorerWindowContext : ApplicationContext
 
     internal void SaveSession()
     {
+        sessionSaveTimer.Stop();
         if (restoring || exiting || windows.Count == 0)
             return;
 
         ExplorerSession[] sessions = windows.Select(form => form.CaptureSession()).ToArray();
         (sessions[0] with { Windows = sessions }).Save(ExplorerSession.StoragePath);
+    }
+
+    internal void QueueSessionSave()
+    {
+        if (restoring || exiting)
+            return;
+
+        sessionSaveTimer.Stop();
+        sessionSaveTimer.Start();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            sessionSaveTimer.Dispose();
+            updateCheckTimer.Dispose();
+            updateCheckLifetime.Cancel();
+            updateCheckLifetime.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     internal void SaveLastWindow()

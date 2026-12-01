@@ -15,7 +15,7 @@ internal sealed class ExplorerTab : TabPage
     private const int FolderBatchSize = 200;
     private static readonly string[] FileSizeUnits = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
     private readonly EnumerationOptions enumeration = new();
-    private readonly SplitContainer split = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
+    private readonly SplitContainer split = new() { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1, TabStop = false };
     private readonly TreeView tree = new()
     {
         Dock = DockStyle.Fill,
@@ -35,6 +35,7 @@ internal sealed class ExplorerTab : TabPage
     private readonly ToolStripMenuItem newTextDocument = new("새 텍스트 문서");
     private readonly ToolStripMenuItem openWith = new("Open with");
     private readonly ToolStripMenuItem copyAsPath = new("Copy as path");
+    private readonly ToolStripMenuItem properties = new("Properties");
     private readonly ToolStripSeparator newFolderSeparator = new();
     private readonly IReadOnlySet<string> favorites;
     private readonly Icon? folderIcon = ShellIcons.LoadFolder();
@@ -234,8 +235,19 @@ internal sealed class ExplorerTab : TabPage
                 MessageBox.Show(FindForm(), ex.Message, "복사", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         };
+        properties.Click += (_, _) =>
+        {
+            if (properties.Tag is not string itemPath)
+                return;
+
+            const uint filePath = 0x00000002; // SHOP_FILEPATH
+            var owner = FindForm();
+            if (!SHObjectProperties(owner?.Handle ?? Handle, filePath, itemPath, null))
+                MessageBox.Show(owner, $"속성 창을 열 수 없습니다.\n{itemPath}", "Properties",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+        };
         folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, new ToolStripSeparator(), toggleFavorite,
-            openWith, copyAsPath, newFolderSeparator, newFolder, newTextDocument]);
+            openWith, copyAsPath, properties, newFolderSeparator, newFolder, newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Right || e.Node is not { Tag: string path } node || node == thisPcNode)
@@ -258,8 +270,19 @@ internal sealed class ExplorerTab : TabPage
                 (node != tree.SelectedNode || folderLoad is null))
                 e.Cancel = !TryPopulateTree(node);
         };
+        tree.PreviewKeyDown += (_, e) =>
+        {
+            if (e.KeyData == Keys.Tab && files.CanFocus)
+                e.IsInputKey = true;
+        };
         tree.KeyDown += (_, e) =>
         {
+            if (e.KeyData == Keys.Tab && files.Focus())
+            {
+                e.SuppressKeyPress = true;
+                return;
+            }
+
             if (e.KeyData != Keys.F2 || tree.SelectedNode is not { Tag: string path } node ||
                 node == thisPcNode || Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)) is null)
                 return;
@@ -347,8 +370,9 @@ internal sealed class ExplorerTab : TabPage
         foreach (ToolStripItem item in folderMenu.Items)
             item.Available = item == newFolder || item == newTextDocument ? fromList : path is not null;
         openWith.Available = file is not null;
-        copyAsPath.Tag = file?.FullName ?? path;
-        copyAsPath.Available = copyAsPath.Tag is string;
+        string? itemPath = file?.FullName ?? path;
+        properties.Tag = copyAsPath.Tag = itemPath;
+        properties.Available = copyAsPath.Available = itemPath is not null;
         newFolderSeparator.Available = fromList && (path is not null || file is not null);
         PopulateOpenWith(file);
         if (path is not null)
@@ -1232,6 +1256,10 @@ internal sealed class ExplorerTab : TabPage
             return path;
         return path.StartsWith(@"\\") ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
     }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SHObjectProperties(nint owner, uint objectType, string path, string? initialPage);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

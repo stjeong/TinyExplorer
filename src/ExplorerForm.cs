@@ -72,7 +72,6 @@ internal sealed class ExplorerForm : Form
         this.restoreSession = restoreSession;
         this.startingPath = startingPath;
         folderWatcher = new ActiveFolderWatcher(this);
-        Text = $"TinyExplorer v{AppVersion}";
         Icon = windowIcon;
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
@@ -137,7 +136,11 @@ internal sealed class ExplorerForm : Form
 
         status.Items.Add(statusText);
         Controls.AddRange([tabs, status, navigationBar, menu]);
-        tabs.SelectedIndexChanged += (_, _) => UpdateHeader();
+        tabs.SelectedIndexChanged += (_, _) =>
+        {
+            UpdateHeader();
+            windows.QueueSessionSave();
+        };
         tabs.AddTabRequested += () =>
         {
             if (ActiveTab is { CanSearch: true, CurrentPath: { } path })
@@ -231,6 +234,13 @@ internal sealed class ExplorerForm : Form
     }
 
     internal void ApplyStartupInputMode(StartupInputMode mode) => mode.Apply(address.Handle);
+
+    internal void SetAvailableUpdate(Version? version)
+    {
+        Text = version is null
+            ? $"TinyExplorer v{AppVersion}"
+            : $"TinyExplorer v{AppVersion} · 최신 버전 v{version} 사용 가능";
+    }
 
     private void ShowAbout()
     {
@@ -616,6 +626,7 @@ internal sealed class ExplorerForm : Form
         {
             if (tab == ActiveTab)
                 UpdateHeader();
+            windows.QueueSessionSave();
         };
         tab.FolderProgressChanged += () =>
         {
@@ -639,6 +650,7 @@ internal sealed class ExplorerForm : Form
         tab.ApplyDpi(DeviceDpi, fontSize, Font);
         tab.RestoreTreeState(state ?? new TreeState(null, []));
         UpdateHeader();
+        windows.QueueSessionSave();
         return tab;
     }
 
@@ -758,6 +770,7 @@ internal sealed class ExplorerForm : Form
         tabs.TabPages.RemoveAt(index);
         tab.Dispose();
         UpdateHeader();
+        windows.QueueSessionSave();
     }
 
     private void UpdateHeader()
@@ -777,20 +790,21 @@ internal sealed class ExplorerForm : Form
 
         string? path = tab?.CanSearch == true ? tab.CurrentPath : null;
         bool switchedTab = tab != watchedTab;
+        bool openedFirstFolder = !switchedTab && watchedPath is null && path is not null;
         if (!switchedTab && string.Equals(path, watchedPath, StringComparison.Ordinal))
             return;
 
         watchedTab = tab;
         watchedPath = path;
         folderWatcher.Watch(path, tab is null ? null : tab.RefreshCurrentView);
-        if (switchedTab && tab is not null && IsHandleCreated)
+        if (path is not null && (switchedTab || openedFirstFolder) && tab is not null && IsHandleCreated)
         {
             BeginInvoke(() =>
             {
                 if (IsDisposed || tab != ActiveTab)
                     return;
 
-                if (path is not null && string.Equals(tab.CurrentPath, path, StringComparison.Ordinal))
+                if (switchedTab && string.Equals(tab.CurrentPath, path, StringComparison.Ordinal))
                     tab.RefreshCurrentView();
                 tab.FocusFileList();
             });

@@ -26,13 +26,15 @@ internal sealed record ExplorerUpdate(Version Version, Uri DownloadUrl, long Siz
         }
     }
 
-    internal static async Task<ExplorerUpdate?> FindLatestAsync(Version installedVersion, bool packaged)
+    internal static async Task<ExplorerUpdate?> FindLatestAsync(Version installedVersion, bool packaged,
+        CancellationToken cancellationToken = default)
     {
-        using var response = await Http.GetAsync($"https://api.github.com/repos/{Repository}/releases/latest");
+        using var response = await Http.GetAsync($"https://api.github.com/repos/{Repository}/releases/latest", cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
             throw new InvalidOperationException("GitHub에 게시된 릴리스가 없습니다.");
         response.EnsureSuccessStatusCode();
-        using var release = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
+        using var content = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var release = await JsonDocument.ParseAsync(content, cancellationToken: cancellationToken);
         var root = release.RootElement;
         string tag = root.GetProperty("tag_name").GetString() ?? "";
         if (!tag.StartsWith('v') || !Version.TryParse(tag[1..], out var version) ||
