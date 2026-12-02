@@ -174,6 +174,15 @@ internal sealed class ExplorerTab : TabPage
         split.Panel1.Controls.Add(tree);
         split.Panel2.Controls.Add(files);
         split.Panel2.Controls.Add(driveOverview);
+        driveOverview.DriveActivated += path =>
+        {
+            if (DriveNodes.FirstOrDefault(node =>
+                string.Equals(node.Tag as string, path, StringComparison.OrdinalIgnoreCase)) is { } node)
+            {
+                tree.SelectedNode = node;
+                node.EnsureVisible();
+            }
+        };
         split.Panel2.Controls.Add(emptyFolder);
         emptyFolder.BringToFront();
         files.LocationChanged += (_, _) => PositionEmptyFolderMessage();

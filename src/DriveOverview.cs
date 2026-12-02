@@ -13,6 +13,9 @@ internal sealed class DriveOverview : Panel
     private int requestVersion;
     private int dpi = 96;
 
+    /// <summary>Raised with the drive's root path when one of its rows is double-clicked.</summary>
+    internal event Action<string>? DriveActivated;
+
     internal DriveOverview()
     {
         Dock = DockStyle.Fill;
@@ -52,6 +55,7 @@ internal sealed class DriveOverview : Panel
         var controls = new List<Control>();
         foreach (DriveUsage usage in usages)
         {
+            int first = controls.Count;
             controls.Add(CreateLabel(usage.Path));
             if (usage.TotalBytes > 0)
             {
@@ -71,6 +75,10 @@ internal sealed class DriveOverview : Panel
             {
                 controls.Add(CreateLabel("용량 정보를 확인할 수 없습니다."));
             }
+
+            string path = usage.Path;
+            foreach (Control control in controls.Skip(first))
+                control.DoubleClick += (_, _) => DriveActivated?.Invoke(path);
         }
 
         ReplaceRows(controls.Count > 0 ? controls : [CreateLabel("표시할 드라이브가 없습니다.")]);
