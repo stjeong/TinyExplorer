@@ -102,19 +102,28 @@ internal sealed class ExplorerTab : TabPage
         string[] paths = files.Focused
             ? GetSelectedListPaths()
             : tree.Focused && !IsThisPc && CurrentPath is { } path ? [path] : [];
-        if (paths.Length == 0)
-            return false;
+        return paths.Length > 0 && PutOnClipboard(paths, DragDropEffects.Copy, "복사");
+    }
 
+    // Cut works on the file list only: moving the folder a tab is showing would leave the tab on a missing path.
+    internal bool TryCutSelection()
+    {
+        string[] paths = files.Focused ? GetSelectedListPaths() : [];
+        return paths.Length > 0 && PutOnClipboard(paths, DragDropEffects.Move, "잘라내기");
+    }
+
+    private bool PutOnClipboard(string[] paths, DragDropEffects dropEffect, string caption)
+    {
         try
         {
-            using var effect = new MemoryStream(BitConverter.GetBytes((int)DragDropEffects.Copy));
+            using var effect = new MemoryStream(BitConverter.GetBytes((int)dropEffect));
             var data = new DataObject(DataFormats.FileDrop, paths);
             data.SetData("Preferred DropEffect", autoConvert: false, effect);
             Clipboard.SetDataObject(data, copy: true);
         }
         catch (ExternalException ex)
         {
-            MessageBox.Show(FindForm(), ex.Message, "복사", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(FindForm(), ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         return true;
     }

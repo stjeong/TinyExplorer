@@ -456,6 +456,9 @@ internal sealed class ExplorerForm : Form
         if (keyData == (Keys.Control | Keys.C) && ActiveTab?.TryCopySelection() == true)
             return true;
 
+        if (keyData == (Keys.Control | Keys.X) && ActiveTab?.TryCutSelection() == true)
+            return true;
+
         if (keyData == (Keys.Control | Keys.V) && ActiveTab is { CanPaste: true, CurrentPath: { } destination })
         {
             if (!changingFiles)
@@ -504,10 +507,30 @@ internal sealed class ExplorerForm : Form
         try
         {
             string[] sources = Clipboard.GetFileDropList().OfType<string>().ToArray();
+            bool move = IsCutOnClipboard();
+            if (move)
+            {
+                // Moving an item into the folder it is already in changes nothing.
+                sources = sources.Where(source => !string.Equals(Path.GetDirectoryName(source), destination,
+                    StringComparison.OrdinalIgnoreCase)).ToArray();
+            }
             if (sources.Length == 0)
                 return;
 
-            ShellFileOperation.Copy(sources, destination, Handle);
+            if (move)
+            {
+                ShellFileOperation.Move(sources, destination, Handle);
+                // Like Explorer, cut items are pasted once: the clipboard no longer points at them.
+                if (sources.All(source => !File.Exists(source) && !Directory.Exists(source)))
+                    Clipboard.Clear();
+                foreach (string source in sources)
+                    RefreshContainingFolder(source);
+            }
+            else
+            {
+                ShellFileOperation.Copy(sources, destination, Handle);
+            }
+
             foreach (ExplorerTab tab in tabs.Pages)
             {
                 if (string.Equals(tab.CurrentPath, destination, StringComparison.OrdinalIgnoreCase))
@@ -523,6 +546,10 @@ internal sealed class ExplorerForm : Form
             changingFiles = false;
         }
     }
+
+    private static bool IsCutOnClipboard() =>
+        Clipboard.GetData("Preferred DropEffect") is MemoryStream { Length: >= 4 } stream &&
+        ((DragDropEffects)BitConverter.ToInt32(stream.ToArray(), 0) & DragDropEffects.Move) != 0;
 
     private void DeleteEntries(ExplorerTab tab, FileSystemInfo[] entries)
     {
@@ -713,6 +740,8 @@ internal sealed class ExplorerForm : Form
     {
         try
         {
+            // Expands %VAR% references such as %USERPROFILE%\Downloads; unknown variables stay as typed.
+            input = Environment.ExpandEnvironmentVariables(input);
             if (Path.IsPathFullyQualified(input))
                 return Path.TrimEndingDirectorySeparator(Path.GetFullPath(input));
         }

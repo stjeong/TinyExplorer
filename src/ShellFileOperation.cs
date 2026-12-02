@@ -16,7 +16,13 @@ internal static class ShellFileOperation
         return item;
     }
 
-    internal static void Copy(string[] paths, string destinationPath, nint owner)
+    internal static void Copy(string[] paths, string destinationPath, nint owner) =>
+        Transfer(paths, destinationPath, owner, move: false);
+
+    internal static void Move(string[] paths, string destinationPath, nint owner) =>
+        Transfer(paths, destinationPath, owner, move: true);
+
+    private static void Transfer(string[] paths, string destinationPath, nint owner, bool move)
     {
         var operation = CreateOperation();
         try
@@ -28,7 +34,13 @@ internal static class ShellFileOperation
                 foreach (string path in paths)
                 {
                     var item = CreateItem(path);
-                    try { operation.CopyItem(item, destination, 0, 0); }
+                    try
+                    {
+                        if (move)
+                            operation.MoveItem(item, destination, 0, 0);
+                        else
+                            operation.CopyItem(item, destination, 0, 0);
+                    }
                     finally { Marshal.ReleaseComObject(item); }
                 }
                 operation.PerformOperations();
@@ -59,7 +71,7 @@ internal static class ShellFileOperation
         void ApplyPropertiesToItems();
         void RenameItem();
         void RenameItems();
-        void MoveItem();
+        void MoveItem(IShellItem item, IShellItem destination, nint name, nint sink);
         void MoveItems();
         void CopyItem(IShellItem item, IShellItem destination, nint name, nint sink);
         void CopyItems();
