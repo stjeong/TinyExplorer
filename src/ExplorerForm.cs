@@ -12,9 +12,7 @@ internal sealed class ExplorerForm : Form
     internal const int MaximumFontSize = 24;
     private readonly ExplorerTabs tabs = new();
     private readonly ContextMenuStrip favoritesMenu = new();
-    private readonly ContextMenuStrip tabContextMenu = new();
     private readonly ContextMenuStrip addressMenu = new();
-    private readonly ToolStripMenuItem tabFavoriteItem = new();
     private readonly HashSet<string> favorites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon windowIcon = new(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
     private readonly TextBox address = new()
@@ -153,12 +151,6 @@ internal sealed class ExplorerForm : Form
         tabs.FavoritesRequested += ShowFavoritesMenu;
         tabs.PageContextMenuRequested += ShowTabContextMenu;
         tabs.PageOrderChanged += SaveSession;
-        tabFavoriteItem.Click += (_, _) =>
-        {
-            if (tabContextMenu.Tag is string path)
-                ToggleFavorite(path);
-        };
-        tabContextMenu.Items.Add(tabFavoriteItem);
         var openAddressInTerminal = new ToolStripMenuItem("터미널에서 열기");
         openAddressInTerminal.Click += (_, _) => OpenAddressInTerminal();
         addressMenu.Items.Add(openAddressInTerminal);
@@ -372,7 +364,6 @@ internal sealed class ExplorerForm : Form
             folderWatcher.Dispose();
             folderSortCleanupTimer.Dispose();
             favoritesMenu.Dispose();
-            tabContextMenu.Dispose();
             addressMenu.Dispose();
         }
         base.Dispose(disposing);
@@ -507,6 +498,14 @@ internal sealed class ExplorerForm : Form
         try
         {
             string[] sources = Clipboard.GetFileDropList().OfType<string>().ToArray();
+            if (sources.Length == 0 && ShellPaste.ClipboardHasVirtualFiles())
+            {
+                // Files copied inside a Remote Desktop session; the shell copies them with its own progress UI
+                // and the folder watcher refreshes the view as they arrive.
+                ShellPaste.PasteInto(destination, Handle);
+                return;
+            }
+
             bool move = IsCutOnClipboard();
             if (move)
             {
@@ -637,7 +636,6 @@ internal sealed class ExplorerForm : Form
         MenuLayout.ApplyDpi(menu, Font, dpi);
         status.Font = Font;
         MenuLayout.ApplyDpi(favoritesMenu, Font, dpi);
-        MenuLayout.ApplyDpi(tabContextMenu, Font, dpi);
         MenuLayout.ApplyDpi(addressMenu, Font, dpi);
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
@@ -705,13 +703,8 @@ internal sealed class ExplorerForm : Form
 
     private void ShowTabContextMenu(ExplorerTab tab, Point location)
     {
-        if (!tab.CanSearch || tab.CurrentPath is not { } path)
-            return;
-
-        path = Path.TrimEndingDirectorySeparator(path);
-        tabContextMenu.Tag = path;
-        tabFavoriteItem.Text = favorites.Contains(path) ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
-        tabContextMenu.Show(tabs, location);
+        // The tab header offers the same menu as its folder in the tree.
+        tab.ShowCurrentFolderMenu(tabs, location);
     }
 
     private void ShowFavoritesMenu(Point location)

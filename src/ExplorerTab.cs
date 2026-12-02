@@ -372,6 +372,12 @@ internal sealed class ExplorerTab : TabPage
         LoadDrives();
     }
 
+    internal void ShowCurrentFolderMenu(Control source, Point location)
+    {
+        if (CanSearch && CurrentPath is { } path)
+            ShowFolderMenu(source, location, path);
+    }
+
     private void ShowFolderMenu(Control source, Point location, string? path, FileInfo? file = null)
     {
         folderMenu.Tag = path;
