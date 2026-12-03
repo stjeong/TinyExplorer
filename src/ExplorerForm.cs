@@ -115,6 +115,7 @@ internal sealed class ExplorerForm : Form
         var help = new ToolStripMenuItem("도움말");
         updateItem.Click += async (_, _) => await CheckForUpdateAsync();
         help.DropDownItems.Add(updateItem);
+        help.DropDownItems.Add(new ToolStripMenuItem("윈도우 탐색기 재시작", null, async (_, _) => await RestartWindowsExplorerAsync()));
         help.DropDownItems.Add(new ToolStripMenuItem("정보", null, (_, _) => ShowAbout()));
         menu.Items.AddRange([file, view, help]);
 
@@ -705,6 +706,39 @@ internal sealed class ExplorerForm : Form
     {
         // The tab header offers the same menu as its folder in the tree.
         tab.ShowCurrentFolderMenu(tabs, location);
+    }
+
+    private async Task RestartWindowsExplorerAsync()
+    {
+        const string caption = "윈도우 탐색기 재시작";
+        if (MessageBox.Show(this, "실행 중인 모든 explorer.exe를 강제 종료한 뒤 다시 실행합니다.\n열려 있는 탐색기 창이 모두 닫힙니다. 계속하시겠습니까?",
+            caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        UseWaitCursor = true;
+        ExplorerRestart.Result result;
+        try
+        {
+            result = await Task.Run(ExplorerRestart.Run);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, $"explorer.exe를 다시 실행하지 못했습니다.\n{ex.Message}", caption,
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        finally
+        {
+            UseWaitCursor = false;
+        }
+
+        if (result.Outcome == ExplorerRestart.Outcome.NotAllEnded)
+        {
+            string details = string.Join(Environment.NewLine, result.Errors.Take(8));
+            MessageBox.Show(this, $"explorer.exe {result.Remaining:N0}개가 종료되지 않아 다시 실행하지 않았습니다." +
+                (details.Length > 0 ? Environment.NewLine + details : ""), caption,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void ShowFavoritesMenu(Point location)
