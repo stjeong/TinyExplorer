@@ -154,8 +154,18 @@ internal sealed class ExplorerForm : Form
         tabs.PageOrderChanged += SaveSession;
         var openAddressInTerminal = new ToolStripMenuItem("터미널에서 열기");
         openAddressInTerminal.Click += (_, _) => OpenAddressInTerminal();
-        addressMenu.Items.Add(openAddressInTerminal);
+        var deleteAddressFolder = new ToolStripMenuItem("삭제");
+        deleteAddressFolder.Click += (_, _) =>
+        {
+            if (!changingFiles)
+                DeleteAddressFolder();
+        };
+        addressMenu.Items.AddRange([openAddressInTerminal, deleteAddressFolder]);
         addressLabel.ContextMenuStrip = addressMenu;
+        addressLabel.Cursor = Cursors.Hand;
+        addressLabel.MouseEnter += (_, _) => SetAddressLabelHover(true);
+        addressLabel.MouseLeave += (_, _) => SetAddressLabelHover(false);
+        addressMenu.Closed += (_, _) => SetAddressLabelHover(addressLabel.ClientRectangle.Contains(addressLabel.PointToClient(MousePosition)));
     }
 
     private static TableLayoutPanel CreateField(TextBox input)
@@ -643,7 +653,9 @@ internal sealed class ExplorerForm : Form
         int gap = ScalePixels(8, dpi);
         navigationBar.Padding = new Padding(horizontal, gap, horizontal, gap);
         navigationBar.ColumnStyles[2].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
-        addressLabel.Margin = new Padding(0, 0, gap, 0);
+        int labelPadding = ScalePixels(4, dpi);
+        addressLabel.Padding = new Padding(labelPadding, ScalePixels(2, dpi), labelPadding, ScalePixels(2, dpi));
+        addressLabel.Margin = new Padding(0, 0, Math.Max(0, gap - labelPadding), 0);
         addressField.Margin = new Padding(0, 0, horizontal, 0);
         filterField.Margin = new Padding(0, 0, gap, 0);
         searchField.Margin = Padding.Empty;
@@ -795,6 +807,61 @@ internal sealed class ExplorerForm : Form
         {
             MessageBox.Show(this, $"터미널을 열 수 없습니다.\n{ex.Message}", "터미널에서 열기",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void SetAddressLabelHover(bool hover)
+    {
+        // Keep the highlight while the label's menu is open, so the menu reads as belonging to it.
+        hover |= addressMenu.Visible;
+        addressLabel.BackColor = hover ? ExplorerColors.Selection : Color.Transparent;
+        addressLabel.ForeColor = hover
+            ? SystemInformation.HighContrast ? ExplorerColors.SelectionText : ExplorerColors.Accent
+            : ExplorerColors.Text;
+    }
+
+    private void DeleteAddressFolder()
+    {
+        const string caption = "삭제";
+        string input = address.Text.Trim();
+        string? path = ParseAddress(input);
+        if (path is null || !Directory.Exists(path))
+        {
+            MessageBox.Show(this, $"경로의 폴더를 찾을 수 없습니다.\n{input}", caption,
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (Path.GetDirectoryName(path) is null)
+        {
+            MessageBox.Show(this, $"드라이브는 삭제할 수 없습니다.\n{path}", caption,
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        string name = Path.GetFileName(path);
+        if (MessageBox.Show(this, $"‘{name}’ 폴더와 그 안의 모든 항목을 휴지통으로 이동하시겠습니까?\n{path}", "삭제 확인",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes)
+            return;
+
+        changingFiles = true;
+        try
+        {
+            if (RecycledEntry.Recycle(path, Handle) is not { } recycled)
+                return;
+
+            deletedEntries.Push(recycled);
+            foreach (ExplorerTab tab in tabs.Pages)
+                tab.RemoveDeletedFolder(path);
+            UpdateHeader();
+        }
+        catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"{name} — {ex.Message}", "휴지통으로 이동하지 못했습니다",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            changingFiles = false;
         }
     }
 

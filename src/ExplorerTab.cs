@@ -620,6 +620,64 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
+    // After a folder is deleted: if the tree selection is on it (or inside it), move to the sibling above,
+    // else the sibling below, else the parent; then drop the folder's node and refresh.
+    internal void RemoveDeletedFolder(string path)
+    {
+        TreeNode? node = FindLoadedNode(path);
+        if (node is null)
+        {
+            if (string.Equals(CurrentPath, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
+                RefreshCurrentView();
+            return;
+        }
+
+        TreeNode? parent = node.Parent;
+        bool selectionInside = false;
+        for (TreeNode? current = tree.SelectedNode; current is not null; current = current.Parent)
+        {
+            if (current == node)
+            {
+                selectionInside = true;
+                break;
+            }
+        }
+
+        if (selectionInside)
+        {
+            tree.SelectedNode = node.PrevNode ?? node.NextNode ?? parent ?? thisPcNode;
+            if (node == directRoot)
+                directRoot = null;
+            node.Remove();
+            RefreshCurrentView();
+            return;
+        }
+
+        if (node == directRoot)
+            directRoot = null;
+        node.Remove();
+        if (tree.SelectedNode == parent)
+            RefreshCurrentView();
+    }
+
+    // Finds a node only among those already loaded, without populating the tree on the way.
+    private TreeNode? FindLoadedNode(string path)
+    {
+        IEnumerable<TreeNode> Walk(TreeNodeCollection nodes)
+        {
+            foreach (TreeNode child in nodes)
+            {
+                yield return child;
+                foreach (TreeNode descendant in Walk(child.Nodes))
+                    yield return descendant;
+            }
+        }
+
+        string target = Path.TrimEndingDirectorySeparator(path);
+        return Walk(tree.Nodes).FirstOrDefault(candidate => candidate != thisPcNode && candidate.Tag is string nodePath &&
+            string.Equals(Path.TrimEndingDirectorySeparator(nodePath), target, StringComparison.OrdinalIgnoreCase));
+    }
+
     internal void RefreshCurrentView()
     {
         if (tree.SelectedNode is not { } node || node == thisPcNode)
