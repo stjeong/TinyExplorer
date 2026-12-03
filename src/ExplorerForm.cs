@@ -895,7 +895,20 @@ internal sealed class ExplorerForm : Form
         }
     }
 
-    // Used by the --add command-line option: always a new tab, even when the folder is open already.
+    // Used by the --add command-line option: shows a tab already open on the folder.
+    internal bool TrySelectFolderTab(string path)
+    {
+        string wanted = Path.TrimEndingDirectorySeparator(path).TrimEnd('\\');
+        if (tabs.Pages.FirstOrDefault(tab =>
+                string.Equals(tab.CurrentPath?.TrimEnd('\\'), wanted, StringComparison.OrdinalIgnoreCase)) is not { } existing)
+            return false;
+
+        tabs.SelectedTab = existing;
+        UpdateHeader();
+        return true;
+    }
+
+    // Used by the --add command-line option when no window has a tab on the folder yet.
     internal void OpenFolderInNewTab(string path)
     {
         path = Path.TrimEndingDirectorySeparator(path);

@@ -157,16 +157,32 @@ internal sealed class ExplorerWindowContext : ApplicationContext
 
     internal void OpenFolderTab(string path)
     {
-        if (exiting || (activeWindow ?? windows.FirstOrDefault()) is not { } form)
+        if (exiting || (activeWindow ?? windows.FirstOrDefault()) is not { } active)
             return;
 
-        ActivateWindow();
-        form.OpenFolderInNewTab(path);
+        // Prefer a tab already open on the folder, in the active window first, then in the others.
+        foreach (ExplorerForm form in windows.OrderByDescending(form => form == active))
+        {
+            if (form.TrySelectFolderTab(path))
+            {
+                ActivateWindow(form);
+                return;
+            }
+        }
+
+        ActivateWindow(active);
+        active.OpenFolderInNewTab(path);
     }
 
     internal void ActivateWindow()
     {
-        if (exiting || (activeWindow ?? windows.FirstOrDefault()) is not { } form)
+        if (!exiting && (activeWindow ?? windows.FirstOrDefault()) is { } form)
+            ActivateWindow(form);
+    }
+
+    private void ActivateWindow(ExplorerForm form)
+    {
+        if (exiting)
             return;
 
         if (form.WindowState == FormWindowState.Minimized)
