@@ -163,9 +163,10 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         // Prefer a tab already open on the folder, in the active window first, then in the others.
         foreach (ExplorerForm form in windows.OrderByDescending(form => form == active))
         {
-            if (form.TrySelectFolderTab(path))
+            if (form.FindFolderTab(path) is { } tab)
             {
                 ActivateWindow(form);
+                form.SelectFolderTab(tab);
                 return;
             }
         }

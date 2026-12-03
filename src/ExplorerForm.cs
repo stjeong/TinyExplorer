@@ -895,17 +895,24 @@ internal sealed class ExplorerForm : Form
         }
     }
 
-    // Used by the --add command-line option: shows a tab already open on the folder.
-    internal bool TrySelectFolderTab(string path)
+    // Used by the --add command-line option: finds a tab already open on the folder.
+    internal ExplorerTab? FindFolderTab(string path)
     {
         string wanted = Path.TrimEndingDirectorySeparator(path).TrimEnd('\\');
-        if (tabs.Pages.FirstOrDefault(tab =>
-                string.Equals(tab.CurrentPath?.TrimEnd('\\'), wanted, StringComparison.OrdinalIgnoreCase)) is not { } existing)
-            return false;
+        return tabs.Pages.FirstOrDefault(tab =>
+            string.Equals(tab.CurrentPath?.TrimEnd('\\'), wanted, StringComparison.OrdinalIgnoreCase));
+    }
 
-        tabs.SelectedTab = existing;
+    // Call after activating the window: activation restores focus to the control focused before,
+    // and a control inside another tab would switch the selection back to that tab.
+    internal void SelectFolderTab(ExplorerTab tab)
+    {
+        if (!tabs.TabPages.Contains(tab))
+            return;
+
+        tabs.SelectedTab = tab;
         UpdateHeader();
-        return true;
+        tab.FocusFileList();
     }
 
     // Used by the --add command-line option when no window has a tab on the folder yet.
