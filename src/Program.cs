@@ -6,8 +6,22 @@ namespace TinyExplorer;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        // --add <folder>: open the folder in a new tab, in the running instance when there is one.
+        string? addPath = null;
+        if (args.Length >= 2 && string.Equals(args[0], "--add", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                addPath = Path.GetFullPath(Environment.ExpandEnvironmentVariables(args[1].Trim().Trim('"')));
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+            {
+                addPath = args[1];
+            }
+        }
+
         const string instanceName = @"Local\TinyExplorer.stjeong";
         using var activation = new EventWaitHandle(false, EventResetMode.AutoReset, instanceName + ".Activate");
         using var instance = new Mutex(true, instanceName, out bool firstInstance);
@@ -15,7 +29,8 @@ internal static class Program
         {
             // A launch from the foreground can pass its activation permission to the running app.
             AllowSetForegroundWindow(uint.MaxValue);
-            activation.Set();
+            if (addPath is null || !InstanceChannel.TrySend(addPath))
+                activation.Set();
             return;
         }
 
@@ -23,9 +38,13 @@ internal static class Program
         StartupInputMode? inputMode = StartupInputMode.Capture();
         using var windows = new ExplorerWindowContext();
         windows.RestoreWindows(inputMode);
+        if (addPath is not null)
+            windows.OpenFolderTab(addPath);
         using var ui = new WindowsFormsSynchronizationContext();
         var activationWait = ThreadPool.RegisterWaitForSingleObject(activation,
             (_, _) => ui.Post(_ => windows.ActivateWindow(), null), null, Timeout.Infinite, false);
+        using var channelLifetime = new CancellationTokenSource();
+        _ = InstanceChannel.ListenAsync(path => ui.Post(_ => windows.OpenFolderTab(path), null), channelLifetime.Token);
         try
         {
             using var hotKey = new ExplorerHotKey(windows.ActivateWindow);
@@ -34,6 +53,7 @@ internal static class Program
         }
         finally
         {
+            channelLifetime.Cancel();
             using var stopped = new ManualResetEvent(false);
             if (activationWait.Unregister(stopped))
                 stopped.WaitOne();
@@ -133,6 +153,15 @@ internal sealed class ExplorerWindowContext : ApplicationContext
                 SaveSession();
         };
         form.Show();
+    }
+
+    internal void OpenFolderTab(string path)
+    {
+        if (exiting || (activeWindow ?? windows.FirstOrDefault()) is not { } form)
+            return;
+
+        ActivateWindow();
+        form.OpenFolderInNewTab(path);
     }
 
     internal void ActivateWindow()

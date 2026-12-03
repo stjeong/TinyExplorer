@@ -161,6 +161,9 @@ internal sealed class ExplorerForm : Form
                 DeleteAddressFolder();
         };
         addressMenu.Items.AddRange([openAddressInTerminal, deleteAddressFolder]);
+        // Only an ordinary folder can be deleted: not "This PC", a drive or share root, or a missing path.
+        addressMenu.Opening += (_, _) => deleteAddressFolder.Enabled =
+            ParseAddress(address.Text.Trim()) is { } path && Path.GetDirectoryName(path) is not null && Directory.Exists(path);
         addressLabel.ContextMenuStrip = addressMenu;
         addressLabel.Cursor = Cursors.Hand;
         addressLabel.MouseEnter += (_, _) => SetAddressLabelHover(true);
@@ -477,6 +480,15 @@ internal sealed class ExplorerForm : Form
         if (keyData == (Keys.Alt | Keys.Up) && ActiveTab?.CanSearch == true)
         {
             ActiveTab.GoUp();
+            return true;
+        }
+
+        if (keyData is (Keys.Alt | Keys.Left) or (Keys.Alt | Keys.Right) && ActiveTab is { } historyTab)
+        {
+            if (keyData == (Keys.Alt | Keys.Left))
+                historyTab.GoBack();
+            else
+                historyTab.GoForward();
             return true;
         }
 
@@ -881,6 +893,27 @@ internal sealed class ExplorerForm : Form
             ShowFolderOpenError(input, "폴더 경로");
             address.Text = input;
         }
+    }
+
+    // Used by the --add command-line option: always a new tab, even when the folder is open already.
+    internal void OpenFolderInNewTab(string path)
+    {
+        path = Path.TrimEndingDirectorySeparator(path);
+        if (!Directory.Exists(path))
+        {
+            ShowFolderOpenError(path, "폴더 열기");
+            return;
+        }
+
+        ExplorerTab? previous = ActiveTab;
+        ExplorerTab tab = AddTab(new TreeState(path, [path], DirectRoot: path));
+        if (string.Equals(tab.CurrentPath?.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (previous is not null)
+            tabs.SelectedTab = previous;
+        CloseTab(tab);
+        ShowFolderOpenError(path, "폴더 열기");
     }
 
     private bool TryOpenFolderTab(string path)

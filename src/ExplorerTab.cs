@@ -73,6 +73,10 @@ internal sealed class ExplorerTab : TabPage
     private bool startingRename;
     private bool startingTreeRename;
     private bool reorderingTree;
+    private const int MaxHistory = 100;
+    private readonly LinkedList<string> history = new();
+    private LinkedListNode<string>? historyCurrent;
+    private bool movingInHistory;
 
     internal event EventHandler? FolderChanged;
     internal event Action? FolderProgressChanged;
@@ -357,7 +361,7 @@ internal sealed class ExplorerTab : TabPage
             if (e.KeyData == Keys.Back && files.Focused)
             {
                 e.SuppressKeyPress = true;
-                GoUp();
+                GoBack();
                 return;
             }
 
@@ -442,6 +446,14 @@ internal sealed class ExplorerTab : TabPage
             var chooser = new ToolStripMenuItem("Choose another app");
             chooser.Click += (_, _) => OpenWith(() => ShellOpenWith.ChooseApp(file.FullName, FindForm()?.Handle ?? Handle));
             openWith.DropDownItems.Add(chooser);
+            var notepad = new ToolStripMenuItem("메모장");
+            notepad.Click += (_, _) => OpenWith(() =>
+            {
+                var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"));
+                start.ArgumentList.Add(file.FullName);
+                using var process = Process.Start(start);
+            });
+            openWith.DropDownItems.Add(notepad);
         }
     }
 
@@ -451,7 +463,7 @@ internal sealed class ExplorerTab : TabPage
         {
             open();
         }
-        catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is COMException or Win32Exception or IOException or UnauthorizedAccessException)
         {
             MessageBox.Show(FindForm(), ex.Message, "Open with", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -602,6 +614,51 @@ internal sealed class ExplorerTab : TabPage
     {
         if (CanSearch && tree.SelectedNode is { } node)
             tree.SelectedNode = node.Parent ?? thisPcNode;
+    }
+
+    internal void GoBack() => MoveInHistory(historyCurrent?.Previous);
+
+    internal void GoForward() => MoveInHistory(historyCurrent?.Next);
+
+    // Visiting a new folder drops the forward entries, like a browser.
+    private void RecordHistory(string path)
+    {
+        if (movingInHistory)
+            return;
+        if (historyCurrent is not null && string.Equals(historyCurrent.Value, path, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        while (historyCurrent?.Next is { } forward)
+            history.Remove(forward);
+        historyCurrent = history.AddLast(path);
+        if (history.Count > MaxHistory)
+            history.RemoveFirst();
+    }
+
+    private void MoveInHistory(LinkedListNode<string>? target)
+    {
+        if (target is null)
+            return;
+
+        historyCurrent = target;
+        // A deleted folder resolves to its closest existing parent.
+        if (FindExistingNode(target.Value, out _) is not { } node)
+            return;
+
+        // Keep the entries on both sides when the shown folder differs from the entry (a deleted folder).
+        movingInHistory = true;
+        try
+        {
+            if (tree.SelectedNode == node)
+                ShowLocation(node);
+            else
+                tree.SelectedNode = node;
+        }
+        finally
+        {
+            movingInHistory = false;
+        }
+        node.EnsureVisible();
     }
 
     internal void RefreshFolder(string? selectPath = null, bool expandParent = false)
@@ -968,6 +1025,7 @@ internal sealed class ExplorerTab : TabPage
         CancelFolderLoad();
         bool showDrives = node == thisPcNode;
         string path = (string)node.Tag!;
+        RecordHistory(path);
         string name = showDrives ? ThisPc : Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         Text = string.IsNullOrEmpty(name) ? path : name;
         files.Visible = !showDrives;
