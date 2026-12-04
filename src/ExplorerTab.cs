@@ -37,6 +37,8 @@ internal sealed class ExplorerTab : TabPage
     private readonly ToolStripMenuItem copyAsPath = new("Copy as path");
     private readonly ToolStripMenuItem properties = new("Properties");
     private readonly ToolStripSeparator newFolderSeparator = new();
+    private readonly ToolStripSeparator appSeparator = new();
+    private IReadOnlyList<ToolStripItem> borrowedItems = [];
     private readonly IReadOnlySet<string> favorites;
     private ImageList? entryImages;
     private readonly ListView files = new()
@@ -384,10 +386,34 @@ internal sealed class ExplorerTab : TabPage
         LoadDrives();
     }
 
-    internal void ShowCurrentFolderMenu(Control source, Point location)
+    // The tab header menu: the folder's items, then the app's menus (파일, 보기, 도움말) that replace the menu bar.
+    // The app items are borrowed for this one showing and handed back after the menu closes.
+    internal void ShowCurrentFolderMenu(Control source, Point location, IReadOnlyList<ToolStripItem> appItems)
     {
-        if (CanSearch && CurrentPath is { } path)
-            ShowFolderMenu(source, location, path);
+        string? path = CanSearch ? CurrentPath : null;
+        borrowedItems = appItems;
+        folderMenu.Items.Add(appSeparator);
+        folderMenu.Items.AddRange(appItems.ToArray());
+        folderMenu.Closed += ReturnBorrowedItems;
+        ShowFolderMenu(source, location, path);
+    }
+
+    private void ReturnBorrowedItems(object? sender, ToolStripDropDownClosedEventArgs e)
+    {
+        folderMenu.Closed -= ReturnBorrowedItems;
+        // Removed after the click that closed the menu has run.
+        BeginInvoke(() =>
+        {
+            if (folderMenu.Visible)
+                return;
+            folderMenu.Items.Remove(appSeparator);
+            foreach (ToolStripItem item in borrowedItems)
+            {
+                if (item.Owner == folderMenu)
+                    folderMenu.Items.Remove(item);
+            }
+            borrowedItems = [];
+        });
     }
 
     private void ShowFolderMenu(Control source, Point location, string? path, FileInfo? file = null)
@@ -395,7 +421,11 @@ internal sealed class ExplorerTab : TabPage
         folderMenu.Tag = path;
         bool fromList = source == files;
         foreach (ToolStripItem item in folderMenu.Items)
-            item.Available = item == newFolder || item == newTextDocument ? fromList : path is not null;
+        {
+            if (!borrowedItems.Contains(item))
+                item.Available = item == newFolder || item == newTextDocument ? fromList : path is not null;
+        }
+        appSeparator.Available = path is not null && borrowedItems.Count > 0;
         openWith.Available = file is not null;
         string? itemPath = file?.FullName ?? path;
         properties.Tag = copyAsPath.Tag = itemPath;
@@ -625,6 +655,25 @@ internal sealed class ExplorerTab : TabPage
         RestoreTreeState(new TreeState(path, [path], DirectRoot: path));
         return string.Equals(CurrentPath?.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
     }
+
+    // Size and date are secondary details, drawn in grey as in Windows Explorer.
+    private static ListViewItem CreateRow(FileSystemInfo entry, FileInfo? file)
+    {
+        var row = new ListViewItem(
+            [entry.Name, file is null ? "" : FormatFileSize(file.Length), entry.LastWriteTime.ToString("g")],
+            file is null ? FolderImageKey : "file" + file.Extension)
+        {
+            Tag = entry,
+            UseItemStyleForSubItems = false
+        };
+        Color secondary = ExplorerColors.SecondaryText;
+        row.SubItems[1].ForeColor = row.SubItems[2].ForeColor = secondary;
+        return row;
+    }
+
+    internal bool CanGoBack => historyCurrent?.Previous is not null;
+
+    internal bool CanGoForward => historyCurrent?.Next is not null;
 
     internal void GoBack() => MoveInHistory(historyCurrent?.Previous);
 
@@ -1100,9 +1149,7 @@ internal sealed class ExplorerTab : TabPage
                     FileInfo? file = entry as FileInfo;
                     if (entry is DirectoryInfo folder)
                         folders.Add(folder);
-                    rows[index] = new ListViewItem(
-                        [entry.Name, file is null ? "" : FormatFileSize(file.Length), entry.LastWriteTime.ToString("g")],
-                        file is null ? FolderImageKey : "file" + file.Extension) { Tag = entry };
+                    rows[index] = CreateRow(entry, file);
                 }
                 folderRows.AddRange(rows);
                 AddVisibleRows(rows);

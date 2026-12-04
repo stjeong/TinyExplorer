@@ -116,9 +116,9 @@ internal static class Program
                   이 도움말을 출력합니다. -h, /? 도 같습니다.
 
             예:
-              TinyExplorer.exe --add "D:\Tools\FileStore"
+              TinyExplorer.exe --add "C:\temp"
               TinyExplorer.exe --add .
-              TinyExplorer.exe --add:0 "D:\Tools\FileStore"
+              TinyExplorer.exe --add:0 "C:\temp"
             """;
 
         // A GUI-subsystem program has no console of its own: write to the one it was started from,

@@ -8,6 +8,8 @@ internal sealed class ExplorerTabs : TabControl
     private const int LeftButtonDown = 0x0201;
     private const int LeftButtonUp = 0x0202;
     private const int CaptureChanged = 0x0215;
+    private const int HitTest = 0x0084; // WM_NCHITTEST
+    private const int TransparentHit = -1; // HTTRANSPARENT
     private readonly TabPage newTab = new("+    ★ (0)") { AccessibleName = "새 탭, 즐겨 찾기 0개" };
     private TabButton? hoveredButton;
     private TabButton? pressedButton;
@@ -18,6 +20,54 @@ internal sealed class ExplorerTabs : TabControl
     private bool reordering;
     private int favoriteCount;
     private int dpi = 96;
+    private int reservedRight;
+    private int toolbarHeight;
+    private int fontSize = ExplorerForm.DefaultFontSize;
+
+    // The header row sits in the window's title bar: the window's caption buttons cover its right end, and the
+    // window's top resize edge covers its first pixels.
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal int ReservedRight
+    {
+        get => reservedRight;
+        set
+        {
+            if (reservedRight == value)
+                return;
+            reservedRight = value;
+            UpdateTabWidth();
+        }
+    }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal int TopResizeBorder { get; set; }
+
+    // Room left between the header row and the pages for the form's address bar, which is laid over it.
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal int ToolbarHeight
+    {
+        get => toolbarHeight;
+        set
+        {
+            if (toolbarHeight == value)
+                return;
+            toolbarHeight = value;
+            // Pages take their bounds from DisplayRectangle when the control resizes.
+            base.OnResize(EventArgs.Empty);
+        }
+    }
+
+    internal int HeaderBottom => IsHandleCreated && TabCount > 0 ? GetTabRect(0).Bottom : ItemSize.Height;
+
+    public override Rectangle DisplayRectangle
+    {
+        get
+        {
+            Rectangle display = base.DisplayRectangle;
+            int top = Math.Max(display.Top, HeaderBottom + toolbarHeight);
+            return Rectangle.FromLTRB(0, top, ClientSize.Width, Math.Max(top, ClientSize.Height));
+        }
+    }
 
     internal IEnumerable<ExplorerTab> Pages => TabPages.OfType<ExplorerTab>();
     internal int PageCount => TabCount - 1;
@@ -32,10 +82,27 @@ internal sealed class ExplorerTabs : TabControl
         Dock = DockStyle.Fill;
         DrawMode = TabDrawMode.OwnerDrawFixed;
         Appearance = TabAppearance.FlatButtons;
+        // Tabs share the width like Windows Explorer's, shrinking as more are opened.
+        SizeMode = TabSizeMode.Fixed;
+        // The whole header row is painted here: the native flat buttons would add a pressed frame to the
+        // selected tab and paint the empty part of the row in the system face colour.
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         TabPages.Add(newTab);
     }
 
     internal void AddPage(ExplorerTab page) => TabPages.Insert(PageCount, page);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // Flat buttons get separators between them; the tabs here draw their own dividers.
+        const int SetExtendedStyle = 0x1334; // TCM_SETEXTENDEDSTYLE
+        const int FlatSeparators = 0x1; // TCS_EX_FLATSEPARATORS
+        SendMessage(Handle, SetExtendedStyle, FlatSeparators, 0);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
 
     internal void SetFavoriteCount(int count)
     {
@@ -46,14 +113,67 @@ internal sealed class ExplorerTabs : TabControl
         Invalidate();
     }
 
-    internal void ApplyDpi(int newDpi, int fontSize)
+    internal void ApplyDpi(int newDpi, int points)
     {
         dpi = newDpi;
+        fontSize = points;
         Padding = new Point(Px(21), Px(7));
-        int textHeight = (int)Math.Ceiling(fontSize * dpi / 72.0
-            * Font.FontFamily.GetLineSpacing(Font.Style) / Font.FontFamily.GetEmHeight(Font.Style));
-        ItemSize = new Size(0, Math.Max(Px(34), textHeight + Px(14)));
+        UpdateTabWidth();
         Invalidate();
+    }
+
+    private int ItemHeight
+    {
+        get
+        {
+            int textHeight = (int)Math.Ceiling(fontSize * dpi / 72.0
+                * Font.FontFamily.GetLineSpacing(Font.Style) / Font.FontFamily.GetEmHeight(Font.Style));
+            return Math.Max(Px(38), textHeight + Px(18));
+        }
+    }
+
+    private bool updatingTabWidth;
+
+    private void UpdateTabWidth()
+    {
+        // Setting ItemSize nudges the control's size, which comes back here through OnResize.
+        if (updatingTabWidth)
+            return;
+
+        int available = ClientSize.Width - reservedRight - Px(8);
+        int count = Math.Max(1, TabCount);
+        int width = Math.Clamp(available / count, Px(96), Px(240));
+        var size = new Size(width, ItemHeight);
+        if (ItemSize == size)
+            return;
+
+        updatingTabWidth = true;
+        try
+        {
+            ItemSize = size;
+        }
+        finally
+        {
+            updatingTabWidth = false;
+        }
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        UpdateTabWidth();
+    }
+
+    protected override void OnControlAdded(ControlEventArgs e)
+    {
+        base.OnControlAdded(e);
+        UpdateTabWidth();
+    }
+
+    protected override void OnControlRemoved(ControlEventArgs e)
+    {
+        base.OnControlRemoved(e);
+        UpdateTabWidth();
     }
 
     internal bool MoveSelection(bool previous)
@@ -78,6 +198,18 @@ internal sealed class ExplorerTabs : TabControl
             base.OnSelectedIndexChanged(e);
     }
 
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        using var background = new SolidBrush(ExplorerColors.TitleBar);
+        e.Graphics.FillRectangle(background, ClientRectangle);
+        for (int index = 0; index < TabCount; index++)
+        {
+            Rectangle bounds = GetTabRect(index);
+            if (bounds.Width > 0 && bounds.Height > 0 && e.ClipRectangle.IntersectsWith(bounds))
+                DrawTab(e.Graphics, TabPages[index], bounds, index);
+        }
+    }
+
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
         if (e.Index < 0 || e.Index >= TabCount)
@@ -95,7 +227,7 @@ internal sealed class ExplorerTabs : TabControl
 
     private void DrawTab(Graphics graphics, TabPage page, Rectangle bounds, int index)
     {
-        using var background = new SolidBrush(ExplorerColors.Chrome);
+        using var background = new SolidBrush(ExplorerColors.TitleBar);
         graphics.FillRectangle(background, bounds);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Rectangle button = GetButtonBounds(page, bounds);
@@ -109,8 +241,8 @@ internal sealed class ExplorerTabs : TabControl
 
         bool selected = SelectedIndex == index;
         var shape = Rectangle.Inflate(bounds, -Px(2), 0);
-        shape.Y += Px(3);
-        shape.Height -= Px(3) + 1;
+        shape.Y += Px(6);
+        shape.Height -= Px(6);
         if (shape.Width <= Px(12) || shape.Height <= Px(8))
             return;
 
@@ -121,14 +253,16 @@ internal sealed class ExplorerTabs : TabControl
         outline.AddLine(shape.Right, shape.Top + curve / 2, shape.Right, shape.Bottom);
         outline.AddLine(shape.Right, shape.Bottom, shape.Left, shape.Bottom);
         outline.CloseFigure();
+        // The selected tab takes the address bar's colour and joins it, as in Windows Explorer.
         if (selected)
         {
-            using var fill = new SolidBrush(ExplorerColors.Surface);
-            using var border = new Pen(ExplorerColors.Border);
-            using var accent = new SolidBrush(ExplorerColors.Accent);
+            using var fill = new SolidBrush(ExplorerColors.Chrome);
             graphics.FillPath(fill, outline);
-            graphics.DrawPath(border, outline);
-            graphics.FillRectangle(accent, shape.Left + Px(10), shape.Bottom - Px(2), shape.Width - Px(20), Px(2));
+        }
+        else if (index + 1 < PageCount && SelectedIndex != index + 1)
+        {
+            using var divider = new Pen(ExplorerColors.Divider);
+            graphics.DrawLine(divider, bounds.Right - 1, shape.Top + Px(8), bounds.Right - 1, shape.Bottom - Px(8));
         }
 
         int textLeft = shape.Left + Px(10);
@@ -175,6 +309,19 @@ internal sealed class ExplorerTabs : TabControl
 
     protected override void WndProc(ref Message message)
     {
+        // Outside the tabs the header row is title bar: let the form answer, so it can be dragged, double-clicked
+        // to maximize and resized from its top edge.
+        if (message.Msg == HitTest)
+        {
+            Point location = PointToClient(new Point(unchecked((short)(long)message.LParam),
+                unchecked((short)((long)message.LParam >> 16))));
+            if (location.Y < TopResizeBorder || (location.Y < HeaderBottom && !IsOverTab(location)))
+            {
+                message.Result = TransparentHit;
+                return;
+            }
+        }
+
         // Handle the embedded buttons before the native tab control changes selection.
         if (message.Msg == LeftButtonDown && HitButton(MousePositionInClient(message.LParam)) is { } button)
         {
@@ -246,6 +393,16 @@ internal sealed class ExplorerTabs : TabControl
             ClearDrag();
         }
         base.WndProc(ref message);
+    }
+
+    private bool IsOverTab(Point location)
+    {
+        for (int index = 0; index < TabCount; index++)
+        {
+            if (GetTabRect(index).Contains(location))
+                return true;
+        }
+        return false;
     }
 
     private ExplorerTab? HitPage(Point location)

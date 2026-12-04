@@ -21,7 +21,12 @@ internal sealed class ExplorerForm : Form
         AutoCompleteMode = AutoCompleteMode.Suggest,
         AutoCompleteSource = AutoCompleteSource.FileSystemDirectories
     };
-    private readonly MenuStrip menu = new();
+    // The former menu bar's 파일, 보기 and 도움말; they now open from the tab header's menu.
+    private readonly ToolStripMenuItem[] appMenu;
+    private readonly CaptionButton minimizeButton = new(CaptionButton.Kind.Minimize);
+    private readonly CaptionButton maximizeButton = new(CaptionButton.Kind.Maximize);
+    private readonly CaptionButton closeButton = new(CaptionButton.Kind.Close);
+    private readonly ToolStripStatusLabel updateText = new() { Visible = false };
     private readonly TextBox fileFilter = new()
     {
         Text = "*.*",
@@ -37,6 +42,19 @@ internal sealed class ExplorerForm : Form
     };
     private readonly StatusStrip status = new();
     private readonly TableLayoutPanel navigationBar = new() { Dock = DockStyle.Top, AutoSize = true };
+    // Segoe Fluent Icons / MDL2 code points: Back, Forward, Up, Refresh.
+    private readonly NavigationButton backButton = new("", "뒤로 (Alt+←)");
+    private readonly NavigationButton forwardButton = new("", "앞으로 (Alt+→)");
+    private readonly NavigationButton upButton = new("", "위로 (Alt+↑)");
+    private readonly NavigationButton refreshButton = new("", "새로 고침 (F5)");
+    private readonly FlowLayoutPanel navigationButtons = new()
+    {
+        AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        WrapContents = false,
+        Anchor = AnchorStyles.Left,
+        Margin = Padding.Empty
+    };
     private readonly Label addressLabel = new() { Text = "경로", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly TableLayoutPanel addressField;
     private readonly TableLayoutPanel filterField;
@@ -83,12 +101,14 @@ internal sealed class ExplorerForm : Form
                 Location = location;
             }
         }
-        MainMenuStrip = menu;
-        BackColor = ExplorerColors.Chrome;
+        // The tab header row is the title bar, so the form behind it shows the title bar colour.
+        BackColor = ExplorerColors.TitleBar;
         ForeColor = ExplorerColors.Text;
-        menu.BackColor = status.BackColor = ExplorerColors.Chrome;
+        status.BackColor = ExplorerColors.Surface;
         status.SizingGrip = false;
         navigationBar.BackColor = ExplorerColors.Chrome;
+        navigationBar.Dock = DockStyle.None;
+        navigationBar.AutoSize = false;
 
         var file = new ToolStripMenuItem("파일");
         file.DropDownItems.Add(new ToolStripMenuItem("새 탭", null, (_, _) => AddTab(), Keys.Control | Keys.T));
@@ -117,8 +137,9 @@ internal sealed class ExplorerForm : Form
         help.DropDownItems.Add(updateItem);
         help.DropDownItems.Add(new ToolStripMenuItem("윈도우 탐색기 재시작", null, async (_, _) => await RestartWindowsExplorerAsync()));
         help.DropDownItems.Add(new ToolStripMenuItem("정보", null, (_, _) => ShowAbout()));
-        menu.Items.AddRange([file, view, help]);
+        appMenu = [file, view, help];
 
+        navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
@@ -127,15 +148,33 @@ internal sealed class ExplorerForm : Form
         addressField = CreateField(address);
         filterField = CreateField(fileFilter);
         searchField = CreateField(fileSearch);
-        navigationBar.Controls.Add(addressLabel, 0, 0);
-        navigationBar.Controls.Add(addressField, 1, 0);
-        navigationBar.Controls.Add(filterField, 2, 0);
-        navigationBar.Controls.Add(searchField, 3, 0);
+        navigationButtons.Controls.AddRange([backButton, forwardButton, upButton, refreshButton]);
+        backButton.Click += (_, _) => ActiveTab?.GoBack();
+        forwardButton.Click += (_, _) => ActiveTab?.GoForward();
+        upButton.Click += (_, _) => ActiveTab?.GoUp();
+        refreshButton.Click += (_, _) => ActiveTab?.RefreshCurrentView();
+        navigationBar.Controls.Add(navigationButtons, 0, 0);
+        navigationBar.Controls.Add(addressLabel, 1, 0);
+        navigationBar.Controls.Add(addressField, 2, 0);
+        navigationBar.Controls.Add(filterField, 3, 0);
+        navigationBar.Controls.Add(searchField, 4, 0);
         fileFilter.TextChanged += (_, _) => UpdateSearchResults();
         fileSearch.TextChanged += (_, _) => UpdateSearchResults();
 
-        status.Items.Add(statusText);
-        Controls.AddRange([tabs, status, navigationBar, menu]);
+        statusText.Spring = true;
+        statusText.TextAlign = ContentAlignment.MiddleLeft;
+        updateText.ForeColor = ExplorerColors.Accent;
+        updateText.IsLink = false;
+        status.Items.AddRange([statusText, updateText]);
+        Controls.AddRange([tabs, status]);
+        // Laid over the tab control: the address bar between the header row and the pages, and the caption
+        // buttons at the right end of the header row.
+        Controls.AddRange([navigationBar, minimizeButton, maximizeButton, closeButton]);
+        navigationBar.BringToFront();
+        foreach (CaptionButton button in new[] { minimizeButton, maximizeButton, closeButton })
+            button.BringToFront();
+        tabs.Resize += (_, _) => LayoutTitleBar();
+        tabs.HandleCreated += (_, _) => LayoutTitleBar();
         tabs.SelectedIndexChanged += (_, _) =>
         {
             UpdateHeader();
@@ -248,10 +287,120 @@ internal sealed class ExplorerForm : Form
 
     internal void SetAvailableUpdate(Version? version)
     {
+        // The title shows only on the taskbar now, so the notice also goes to the status bar.
         Text = version is null
             ? $"TinyExplorer v{AppVersion}"
             : $"TinyExplorer v{AppVersion} · 최신 버전 v{version} 사용 가능";
+        updateText.Text = version is null ? "" : $"최신 버전 v{version} 사용 가능 (탭 메뉴 › 도움말 › 최신 버전 업데이트)";
+        updateText.Visible = version is not null;
     }
+
+    private const int NcCalcSize = 0x0083; // WM_NCCALCSIZE
+    private const int NcHitTest = 0x0084; // WM_NCHITTEST
+    private const int ClientHit = 1, CaptionHit = 2, TopHit = 12, TopLeftHit = 13, TopRightHit = 14;
+
+    // Resize edge plus padded border, which a maximized window hangs off the screen by.
+    private int FrameThickness =>
+        GetSystemMetricsForDpi(32 /* SM_CXSIZEFRAME */, (uint)DeviceDpi) + GetSystemMetricsForDpi(92 /* SM_CXPADDEDBORDER */, (uint)DeviceDpi);
+
+    private int TopResizeBorder => WindowState == FormWindowState.Maximized ? 0 : FrameThickness;
+
+    // The window keeps its sizing frame and shadow but gives the caption to the client area, where the tab
+    // header row takes its place.
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == NcCalcSize && m.WParam != 0)
+        {
+            var before = Marshal.PtrToStructure<NativeRect>(m.LParam);
+            base.WndProc(ref m);
+            var after = Marshal.PtrToStructure<NativeRect>(m.LParam);
+            after.Top = before.Top + (IsZoomed(Handle) ? FrameThickness : 0);
+            Marshal.StructureToPtr(after, m.LParam, false);
+            return;
+        }
+
+        base.WndProc(ref m);
+        if (m.Msg == NcHitTest && m.Result == ClientHit)
+        {
+            Point location = PointToClient(new Point(unchecked((short)(long)m.LParam), unchecked((short)((long)m.LParam >> 16))));
+            int border = TopResizeBorder;
+            if (location.Y < border)
+                m.Result = location.X < border * 2 ? TopLeftHit : location.X >= ClientSize.Width - border * 2 ? TopRightHit : TopHit;
+            else if (location.Y < tabs.Top + tabs.HeaderBottom)
+                m.Result = CaptionHit;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // Recalculate the frame now that WM_NCCALCSIZE drops the caption.
+        SetWindowPos(Handle, 0, 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        maximizeButton.Invalidate();
+        maximizeButton.AccessibleName = WindowState == FormWindowState.Maximized ? "이전 크기로 복원" : "최대화";
+        LayoutTitleBar();
+    }
+
+    private bool layingOutTitleBar;
+
+    private void LayoutTitleBar()
+    {
+        // Moving the toolbar resizes the tab control's pages, which raises Resize again.
+        if (tabs.Width <= 0 || layingOutTitleBar)
+            return;
+
+        layingOutTitleBar = true;
+        try
+        {
+            ArrangeTitleBar();
+        }
+        finally
+        {
+            layingOutTitleBar = false;
+        }
+    }
+
+    private void ArrangeTitleBar()
+    {
+
+        int header = tabs.Top + tabs.HeaderBottom;
+        int right = ClientSize.Width;
+        int border = TopResizeBorder;
+        foreach (CaptionButton button in new[] { closeButton, maximizeButton, minimizeButton })
+        {
+            right -= button.Width;
+            button.SetBounds(right, 0, button.Width, header);
+            button.TopResizeBorder = border;
+        }
+        // Keep room to grab the title bar between the last tab and the caption buttons.
+        tabs.ReservedRight = ClientSize.Width - right + ScalePixels(48, DeviceDpi);
+        tabs.TopResizeBorder = border;
+        int toolbarHeight = (int)navigationBar.RowStyles[0].Height + navigationBar.Padding.Vertical;
+        navigationBar.SetBounds(tabs.Left, header, tabs.Width, toolbarHeight);
+        tabs.ToolbarHeight = toolbarHeight;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsZoomed(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
 
     private void ShowAbout()
     {
@@ -451,6 +600,13 @@ internal sealed class ExplorerForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        // The menus are no longer on a menu bar, so their shortcuts are dispatched here.
+        if (FindShortcut(appMenu, keyData) is { } shortcut)
+        {
+            shortcut.PerformClick();
+            return true;
+        }
+
         // Ctrl+F4 closes the tab like Ctrl+W, the close tab item's own shortcut.
         if (keyData == (Keys.Control | Keys.F4))
         {
@@ -656,7 +812,8 @@ internal sealed class ExplorerForm : Form
 
     private void ApplyDpi(int dpi)
     {
-        MenuLayout.ApplyDpi(menu, Font, dpi);
+        foreach (CaptionButton button in new[] { minimizeButton, maximizeButton, closeButton })
+            button.ApplyDpi(dpi, tabs.HeaderBottom);
         status.Font = Font;
         MenuLayout.ApplyDpi(favoritesMenu, Font, dpi);
         MenuLayout.ApplyDpi(addressMenu, Font, dpi);
@@ -664,7 +821,10 @@ internal sealed class ExplorerForm : Form
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
         navigationBar.Padding = new Padding(horizontal, gap, horizontal, gap);
-        navigationBar.ColumnStyles[2].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
+        navigationBar.ColumnStyles[3].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
+        foreach (NavigationButton button in navigationButtons.Controls.OfType<NavigationButton>())
+            button.ApplyDpi(dpi);
+        navigationButtons.Margin = new Padding(0, 0, gap, 0);
         int labelPadding = ScalePixels(4, dpi);
         addressLabel.Padding = new Padding(labelPadding, ScalePixels(2, dpi), labelPadding, ScalePixels(2, dpi));
         addressLabel.Margin = new Padding(0, 0, Math.Max(0, gap - labelPadding), 0);
@@ -680,6 +840,7 @@ internal sealed class ExplorerForm : Form
         tabs.ApplyDpi(dpi, fontSize);
         foreach (ExplorerTab tab in tabs.Pages)
             tab.ApplyDpi(dpi, fontSize, Font);
+        LayoutTitleBar();
         navigationBar.PerformLayout();
     }
 
@@ -728,8 +889,20 @@ internal sealed class ExplorerForm : Form
 
     private void ShowTabContextMenu(ExplorerTab tab, Point location)
     {
-        // The tab header offers the same menu as its folder in the tree.
-        tab.ShowCurrentFolderMenu(tabs, location);
+        // The tab header offers the same menu as its folder in the tree, followed by the app's menus.
+        tab.ShowCurrentFolderMenu(tabs, location, appMenu);
+    }
+
+    private static ToolStripMenuItem? FindShortcut(IEnumerable<ToolStripItem> items, Keys keys)
+    {
+        foreach (ToolStripMenuItem item in items.OfType<ToolStripMenuItem>())
+        {
+            if (item.ShortcutKeys == keys && item.Enabled)
+                return item;
+            if (FindShortcut(item.DropDownItems.Cast<ToolStripItem>(), keys) is { } nested)
+                return nested;
+        }
+        return null;
     }
 
     private async Task RestartWindowsExplorerAsync()
@@ -1022,6 +1195,16 @@ internal sealed class ExplorerForm : Form
         UpdateFolderWatch(tab);
         UpdateSearchResults();
         closeTab.Enabled = tab is not null;
+        UpdateNavigationButtons();
+    }
+
+    internal void UpdateNavigationButtons()
+    {
+        ExplorerTab? tab = ActiveTab;
+        backButton.Enabled = tab?.CanGoBack == true;
+        forwardButton.Enabled = tab?.CanGoForward == true;
+        upButton.Enabled = tab?.CanSearch == true;
+        refreshButton.Enabled = tab is not null;
     }
 
     private void UpdateFolderWatch(ExplorerTab? tab)
