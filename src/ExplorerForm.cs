@@ -842,8 +842,8 @@ internal sealed class ExplorerForm : Form
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
-        // 3px above and below the fields (5px less than the 8px gap elsewhere) keeps the address bar compact.
-        int toolbarVertical = ScalePixels(3, dpi);
+        // 1px above and below the fields keeps the address bar compact.
+        int toolbarVertical = ScalePixels(1, dpi);
         navigationBar.Padding = new Padding(horizontal, toolbarVertical, horizontal, toolbarVertical);
         navigationBar.ColumnStyles[3].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
         foreach (NavigationButton button in navigationButtons.Controls.OfType<NavigationButton>())
@@ -855,7 +855,7 @@ internal sealed class ExplorerForm : Form
         addressField.Margin = new Padding(0, 0, horizontal, 0);
         filterField.Margin = new Padding(0, 0, gap, 0);
         searchField.Margin = Padding.Empty;
-        var fieldPadding = new Padding(ScalePixels(10, dpi), ScalePixels(7, dpi), ScalePixels(10, dpi), ScalePixels(7, dpi));
+        var fieldPadding = new Padding(ScalePixels(10, dpi), ScalePixels(4, dpi), ScalePixels(10, dpi), ScalePixels(4, dpi));
         addressField.Padding = filterField.Padding = searchField.Padding = fieldPadding;
         int textHeight = Math.Max(ScalePixels(21, dpi), (int)Math.Ceiling(fontSize * dpi / 72.0
             * Font.FontFamily.GetLineSpacing(Font.Style) / Font.FontFamily.GetEmHeight(Font.Style)) + ScalePixels(6, dpi));
