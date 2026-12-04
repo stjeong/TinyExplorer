@@ -915,6 +915,31 @@ internal sealed class ExplorerForm : Form
         tab.FocusFileList();
     }
 
+    // Used by the --add:N command-line option: shows the folder in tab N, or in the last tab when there is none.
+    internal void ShowFolderInTab(int index, string path)
+    {
+        path = Path.TrimEndingDirectorySeparator(path);
+        ExplorerTab[] pages = tabs.Pages.ToArray();
+        if (pages.Length == 0)
+        {
+            OpenFolderInNewTab(path);
+            return;
+        }
+        if (!Directory.Exists(path))
+        {
+            ShowFolderOpenError(path, "폴더 열기");
+            return;
+        }
+
+        ExplorerTab tab = index < pages.Length ? pages[index] : pages[^1];
+        tabs.SelectedTab = tab;
+        bool shown = tab.NavigateTo(path);
+        UpdateHeader();
+        tab.FocusFileList();
+        if (!shown)
+            ShowFolderOpenError(path, "폴더 열기");
+    }
+
     // Used by the --add command-line option when no window has a tab on the folder yet.
     internal void OpenFolderInNewTab(string path)
     {

@@ -11,7 +11,8 @@ internal static class InstanceChannel
     private static readonly string PipeName =
         $"TinyExplorer.stjeong.{Environment.UserName}.{Process.GetCurrentProcess().SessionId}";
 
-    internal static bool TrySend(string path)
+    // One line per request: the tab index (empty when none), a tab, then the path. Paths cannot hold tabs.
+    internal static bool TrySend(string path, int? tabIndex)
     {
         try
         {
@@ -19,7 +20,7 @@ internal static class InstanceChannel
             // The running instance may still be starting up and not listening yet.
             client.Connect(5000);
             using var writer = new StreamWriter(client, Utf8);
-            writer.WriteLine(path);
+            writer.WriteLine($"{tabIndex}\t{path}");
             writer.Flush();
             return true;
         }
@@ -29,7 +30,7 @@ internal static class InstanceChannel
         }
     }
 
-    internal static async Task ListenAsync(Action<string> received, CancellationToken cancellationToken)
+    internal static async Task ListenAsync(Action<string, int?> received, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -39,8 +40,9 @@ internal static class InstanceChannel
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await server.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
                 using var reader = new StreamReader(server, Utf8);
-                if (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { Length: > 0 } path)
-                    received(path);
+                if (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line &&
+                    line.Split('\t', 2) is [var index, { Length: > 0 } path])
+                    received(path, int.TryParse(index, out int tabIndex) ? tabIndex : null);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

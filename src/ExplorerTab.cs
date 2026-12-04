@@ -38,7 +38,6 @@ internal sealed class ExplorerTab : TabPage
     private readonly ToolStripMenuItem properties = new("Properties");
     private readonly ToolStripSeparator newFolderSeparator = new();
     private readonly IReadOnlySet<string> favorites;
-    private readonly Icon? folderIcon = ShellIcons.LoadFolder();
     private ImageList? entryImages;
     private readonly ListView files = new()
     {
@@ -555,7 +554,6 @@ internal sealed class ExplorerTab : TabPage
         {
             folderMenu.Dispose();
             entryImages?.Dispose();
-            folderIcon?.Dispose();
         }
     }
 
@@ -577,7 +575,8 @@ internal sealed class ExplorerTab : TabPage
         };
         // Create the native list so it copies each temporary bitmap as it is added.
         _ = images.Handle;
-        AddPaddedIcon(images, FolderImageKey, folderIcon ?? SystemIcons.WinLogo);
+        using (Bitmap? folder = ShellIcons.LoadFolder(iconSize))
+            AddPaddedIcon(images, FolderImageKey, folder);
         AddFileTypeIcons(images, files.Items.Cast<ListViewItem>());
         tree.ImageList = images;
         tree.ItemHeight = rowHeight;
@@ -593,19 +592,23 @@ internal sealed class ExplorerTab : TabPage
             if (images.Images.ContainsKey(key))
                 continue;
 
-            using Icon? icon = ShellIcons.LoadFileType(key);
-            AddPaddedIcon(images, key, icon ?? SystemIcons.Application);
+            using Bitmap? icon = ShellIcons.LoadFileType(key, images.ImageSize.Width);
+            AddPaddedIcon(images, key, icon);
         }
     }
 
-    private static void AddPaddedIcon(ImageList images, string key, Icon icon)
+    // The icon is already at the image width; it is only centred vertically in the taller row.
+    private static void AddPaddedIcon(ImageList images, string key, Bitmap? icon)
     {
         Size size = images.ImageSize;
         using var bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (Graphics graphics = Graphics.FromImage(bitmap))
         {
             int top = (size.Height - size.Width) / 2;
-            graphics.DrawIcon(icon, new Rectangle(0, top, size.Width, size.Width));
+            if (icon is not null)
+                graphics.DrawImage(icon, new Rectangle(0, top, size.Width, size.Width));
+            else
+                graphics.DrawIcon(SystemIcons.Application, new Rectangle(0, top, size.Width, size.Width));
         }
         images.Images.Add(key, bitmap);
     }
@@ -614,6 +617,13 @@ internal sealed class ExplorerTab : TabPage
     {
         if (CanSearch && tree.SelectedNode is { } node)
             tree.SelectedNode = node.Parent ?? thisPcNode;
+    }
+
+    // Shows a folder anywhere on disk in this tab, as a new tab would open it. False when it could not be reached.
+    internal bool NavigateTo(string path)
+    {
+        RestoreTreeState(new TreeState(path, [path], DirectRoot: path));
+        return string.Equals(CurrentPath?.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
     }
 
     internal void GoBack() => MoveInHistory(historyCurrent?.Previous);
