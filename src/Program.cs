@@ -20,14 +20,7 @@ internal static class Program
         int? addTabIndex = null;
         if (args.Length >= 2 && ParseAddOption(args[0], out addTabIndex))
         {
-            try
-            {
-                addPath = Path.GetFullPath(Environment.ExpandEnvironmentVariables(args[1].Trim().Trim('"')));
-            }
-            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
-            {
-                addPath = args[1];
-            }
+            addPath = ParseAddPath(args[1]);
         }
 
         const string instanceName = @"Local\TinyExplorer.stjeong";
@@ -67,6 +60,23 @@ internal static class Program
             if (activationWait.Unregister(stopped))
                 stopped.WaitOne();
             instance.ReleaseMutex();
+        }
+    }
+
+    private static string ParseAddPath(string argument)
+    {
+        // "C:\" arrives as C:" because the command line reads \" as a literal quote; drop that stray quote.
+        string path = Environment.ExpandEnvironmentVariables(argument.Trim().Trim('"').Trim());
+        // A bare drive such as C: means the drive's current folder to GetFullPath; here it means the drive root.
+        if (path.Length == 2 && char.IsAsciiLetter(path[0]) && path[1] == ':')
+            path += Path.DirectorySeparatorChar;
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            return path;
         }
     }
 
@@ -113,11 +123,22 @@ internal static class Program
 
         // A GUI-subsystem program has no console of its own: write to the one it was started from,
         // or to redirected output, and fall back to a message box when there is neither.
-        if (IsOutputRedirected() || AttachConsole(AttachParentProcess))
+        if (IsOutputRedirected())
+        {
+            Console.Out.WriteLine(help);
+            Console.Out.Flush();
+            return;
+        }
+
+        if (AttachConsole(AttachParentProcess))
         {
             Console.Out.WriteLine();
             Console.Out.WriteLine(help);
             Console.Out.Flush();
+            // The shell does not wait for a GUI program and has already drawn its prompt above the help;
+            // an Enter key in its input makes it draw a fresh prompt below, as if the command had just ended.
+            PressEnterInConsole();
+            FreeConsole();
             return;
         }
 
@@ -130,6 +151,53 @@ internal static class Program
         nint output = GetStdHandle(StandardOutput);
         return output != 0 && output != -1;
     }
+
+    private static void PressEnterInConsole()
+    {
+        using var input = CreateFile("CONIN$", GenericRead | GenericWrite, FileShareRead | FileShareWrite, 0, OpenExisting, 0, 0);
+        if (input.IsInvalid)
+            return;
+
+        KeyInputRecord[] keys =
+        [
+            new() { EventType = KeyEvent, KeyDown = 1, RepeatCount = 1, VirtualKeyCode = 0x0D, VirtualScanCode = 0x1C, Character = '\r' },
+            new() { EventType = KeyEvent, KeyDown = 0, RepeatCount = 1, VirtualKeyCode = 0x0D, VirtualScanCode = 0x1C, Character = '\r' }
+        ];
+        WriteConsoleInput(input, keys, (uint)keys.Length, out _);
+    }
+
+    // INPUT_RECORD holding a KEY_EVENT_RECORD.
+    [StructLayout(LayoutKind.Explicit, Size = 20)]
+    private struct KeyInputRecord
+    {
+        [FieldOffset(0)] public ushort EventType;
+        [FieldOffset(4)] public int KeyDown;
+        [FieldOffset(8)] public ushort RepeatCount;
+        [FieldOffset(10)] public ushort VirtualKeyCode;
+        [FieldOffset(12)] public ushort VirtualScanCode;
+        [FieldOffset(14)] public char Character;
+        [FieldOffset(16)] public uint ControlKeyState;
+    }
+
+    private const ushort KeyEvent = 0x0001;
+    private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    private const uint FileShareRead = 0x1;
+    private const uint FileShareWrite = 0x2;
+    private const uint OpenExisting = 3;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, uint share,
+        nint security, uint disposition, uint flags, nint template);
+
+    [DllImport("kernel32.dll", EntryPoint = "WriteConsoleInputW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WriteConsoleInput(Microsoft.Win32.SafeHandles.SafeFileHandle input, KeyInputRecord[] records,
+        uint count, out uint written);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FreeConsole();
 
     private const uint AttachParentProcess = unchecked((uint)-1);
     private const int StandardOutput = -11;
