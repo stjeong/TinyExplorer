@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text.Json;
@@ -43,10 +44,14 @@ internal sealed class ExplorerForm : Form
     private readonly StatusStrip status = new();
     private readonly TableLayoutPanel navigationBar = new() { Dock = DockStyle.Top, AutoSize = true };
     // Segoe Fluent Icons / MDL2 code points: Back, Forward, Up, Refresh.
-    private readonly NavigationButton backButton = new("", "뒤로 (Alt+←)");
-    private readonly NavigationButton forwardButton = new("", "앞으로 (Alt+→)");
-    private readonly NavigationButton upButton = new("", "위로 (Alt+↑)");
-    private readonly NavigationButton refreshButton = new("", "새로 고침 (F5)");
+    private readonly NavigationButton backButton = new("\uE72B", "뒤로 (Alt+←)");
+    private readonly NavigationButton forwardButton = new("\uE72A", "앞으로 (Alt+→)");
+    private readonly NavigationButton upButton = new("\uE74A", "위로 (Alt+↑)");
+    // A DiskSpace shortcut in the Start menu takes over the refresh button's place; F5 still refreshes.
+    private static readonly Lazy<string?> DiskSpaceShortcut = new(FindDiskSpaceShortcut);
+    private readonly NavigationButton refreshButton = DiskSpaceShortcut.Value is { } diskSpace
+        ? new(size => ShellIcons.LoadFile(diskSpace, size), "DiskSpace 실행")
+        : new("\uE72C", "새로 고침 (F5)");
     private readonly FlowLayoutPanel navigationButtons = new()
     {
         AutoSize = true,
@@ -152,7 +157,13 @@ internal sealed class ExplorerForm : Form
         backButton.Click += (_, _) => ActiveTab?.GoBack();
         forwardButton.Click += (_, _) => ActiveTab?.GoForward();
         upButton.Click += (_, _) => ActiveTab?.GoUp();
-        refreshButton.Click += (_, _) => ActiveTab?.RefreshCurrentView();
+        refreshButton.Click += (_, _) =>
+        {
+            if (DiskSpaceShortcut.Value is { } shortcut)
+                StartDiskSpace(shortcut);
+            else
+                ActiveTab?.RefreshCurrentView();
+        };
         navigationBar.Controls.Add(navigationButtons, 0, 0);
         navigationBar.Controls.Add(addressLabel, 1, 0);
         navigationBar.Controls.Add(addressField, 2, 0);
@@ -350,6 +361,46 @@ internal sealed class ExplorerForm : Form
     }
 
     private bool layingOutTitleBar;
+
+    // A shortcut named DiskSpace (spaces and case ignored) in the user's or the common Start menu.
+    private static string? FindDiskSpaceShortcut()
+    {
+        string[] roots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms)
+        ];
+        foreach (string root in roots.Where(Directory.Exists))
+        {
+            try
+            {
+                string? found = Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories)
+                    .FirstOrDefault(path => string.Equals(Path.GetFileNameWithoutExtension(path).Replace(" ", ""),
+                        "DiskSpace", StringComparison.OrdinalIgnoreCase));
+                if (found is not null)
+                    return found;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // An unreadable Start menu folder just means no DiskSpace button.
+            }
+        }
+        return null;
+    }
+
+    private void StartDiskSpace(string shortcut)
+    {
+        try
+        {
+            // Opening the shortcut keeps its own arguments and working folder.
+            using var process = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"DiskSpace를 실행할 수 없습니다.\n{ex.Message}", "DiskSpace",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
 
     private void MoveWindowFromToolbar(object? sender, MouseEventArgs e)
     {
@@ -855,7 +906,7 @@ internal sealed class ExplorerForm : Form
         addressField.Margin = new Padding(0, 0, horizontal, 0);
         filterField.Margin = new Padding(0, 0, gap, 0);
         searchField.Margin = Padding.Empty;
-        var fieldPadding = new Padding(ScalePixels(10, dpi), ScalePixels(4, dpi), ScalePixels(10, dpi), ScalePixels(4, dpi));
+        var fieldPadding = new Padding(ScalePixels(10, dpi), ScalePixels(6, dpi), ScalePixels(10, dpi), ScalePixels(6, dpi));
         addressField.Padding = filterField.Padding = searchField.Padding = fieldPadding;
         int textHeight = Math.Max(ScalePixels(21, dpi), (int)Math.Ceiling(fontSize * dpi / 72.0
             * Font.FontFamily.GetLineSpacing(Font.Style) / Font.FontFamily.GetEmHeight(Font.Style)) + ScalePixels(6, dpi));
@@ -1228,7 +1279,7 @@ internal sealed class ExplorerForm : Form
         backButton.Enabled = tab?.CanGoBack == true;
         forwardButton.Enabled = tab?.CanGoForward == true;
         upButton.Enabled = tab?.CanSearch == true;
-        refreshButton.Enabled = tab is not null;
+        refreshButton.Enabled = tab is not null || DiskSpaceShortcut.Value is not null;
     }
 
     private void UpdateFolderWatch(ExplorerTab? tab)

@@ -24,6 +24,13 @@ internal static class ShellIcons
         return SHGetStockIconInfo(Folder, StockSystemIndex, ref info) >= 0 ? LoadImage(info.SystemImageIndex, size) : null;
     }
 
+    // The icon of an existing file, such as a shortcut showing its program's icon.
+    internal static Bitmap? LoadFile(string path, int size)
+    {
+        nint result = SHGetFileInfo(path, 0, out FileIconInfo info, (uint)Marshal.SizeOf<FileIconInfo>(), SystemIndex);
+        return result != 0 ? LoadImage(info.IconIndex, size) : null;
+    }
+
     internal static Bitmap? LoadFileType(string fileName, int size)
     {
         // Ask for the registered type icon without opening the file.

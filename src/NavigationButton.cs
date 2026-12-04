@@ -5,15 +5,27 @@ namespace TinyExplorer;
 internal sealed class NavigationButton : Control
 {
     internal static readonly string GlyphFamily = FindGlyphFamily();
-    private readonly string glyph;
+    private readonly string glyph = "";
+    // A program's icon in place of the glyph, loaded at the button's DPI.
+    private readonly Func<int, Bitmap?>? imageSource;
+    private Bitmap? image;
     private readonly ToolTip toolTip = new();
     private Font? glyphFont;
     private bool hovered;
     private bool pressed;
 
-    internal NavigationButton(string glyph, string name)
+    internal NavigationButton(string glyph, string name) : this(name)
     {
         this.glyph = glyph;
+    }
+
+    internal NavigationButton(Func<int, Bitmap?> imageSource, string name) : this(name)
+    {
+        this.imageSource = imageSource;
+    }
+
+    private NavigationButton(string name)
+    {
         AccessibleName = name;
         AccessibleRole = AccessibleRole.PushButton;
         TabStop = false;
@@ -31,6 +43,11 @@ internal sealed class NavigationButton : Control
         Size = new Size(size, size);
         glyphFont?.Dispose();
         glyphFont = new Font(GlyphFamily, ExplorerForm.ScalePixels(14, dpi), GraphicsUnit.Pixel);
+        if (imageSource is not null)
+        {
+            image?.Dispose();
+            image = imageSource(ExplorerForm.ScalePixels(16, dpi));
+        }
         Invalidate();
     }
 
@@ -43,6 +60,17 @@ internal sealed class NavigationButton : Control
             Rectangle bounds = Rectangle.Inflate(ClientRectangle, -inset, -inset);
             using var fill = new SolidBrush(pressed ? ExplorerColors.Pressed : ExplorerColors.Hover);
             e.Graphics.FillRectangle(fill, bounds);
+        }
+
+        if (image is not null)
+        {
+            var bounds = new Rectangle((ClientSize.Width - image.Width) / 2, (ClientSize.Height - image.Height) / 2,
+                image.Width, image.Height);
+            if (Enabled)
+                e.Graphics.DrawImage(image, bounds);
+            else
+                ControlPaint.DrawImageDisabled(e.Graphics, image, bounds.X, bounds.Y, BackColor);
+            return;
         }
 
         Color color = Enabled ? ExplorerColors.Text : ExplorerColors.DisabledText;
@@ -93,6 +121,7 @@ internal sealed class NavigationButton : Control
         {
             toolTip.Dispose();
             glyphFont?.Dispose();
+            image?.Dispose();
         }
         base.Dispose(disposing);
     }
