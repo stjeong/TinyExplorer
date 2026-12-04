@@ -893,8 +893,8 @@ internal sealed class ExplorerForm : Form
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
-        // 1px above and below the fields keeps the address bar compact.
-        int toolbarVertical = ScalePixels(1, dpi);
+        // No padding of its own: the text boxes' 5px spacing is the toolbar's only vertical room.
+        int toolbarVertical = 0;
         navigationBar.Padding = new Padding(horizontal, toolbarVertical, horizontal, toolbarVertical);
         navigationBar.ColumnStyles[3].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
         foreach (NavigationButton button in navigationButtons.Controls.OfType<NavigationButton>())
@@ -903,15 +903,20 @@ internal sealed class ExplorerForm : Form
         int labelPadding = ScalePixels(4, dpi);
         addressLabel.Padding = new Padding(labelPadding, ScalePixels(2, dpi), labelPadding, ScalePixels(2, dpi));
         addressLabel.Margin = new Padding(0, 0, Math.Max(0, gap - labelPadding), 0);
-        addressField.Margin = new Padding(0, 0, horizontal, 0);
-        filterField.Margin = new Padding(0, 0, gap, 0);
-        searchField.Margin = Padding.Empty;
-        var fieldPadding = new Padding(ScalePixels(10, dpi), ScalePixels(6, dpi), ScalePixels(10, dpi), ScalePixels(6, dpi));
+        // 5px of toolbar shows above and below each text box.
+        int fieldSpacing = ScalePixels(5, dpi);
+        addressField.Margin = new Padding(0, fieldSpacing, horizontal, fieldSpacing);
+        filterField.Margin = new Padding(0, fieldSpacing, gap, fieldSpacing);
+        searchField.Margin = new Padding(0, fieldSpacing, 0, fieldSpacing);
+        var fieldPadding = new Padding(ScalePixels(10, dpi), ScalePixels(2, dpi), ScalePixels(10, dpi), ScalePixels(2, dpi));
         addressField.Padding = filterField.Padding = searchField.Padding = fieldPadding;
-        int textHeight = Math.Max(ScalePixels(21, dpi), (int)Math.Ceiling(fontSize * dpi / 72.0
-            * Font.FontFamily.GetLineSpacing(Font.Style) / Font.FontFamily.GetEmHeight(Font.Style)) + ScalePixels(6, dpi));
-        address.Height = fileFilter.Height = fileSearch.Height = textHeight;
-        navigationBar.RowStyles[0].Height = textHeight + fieldPadding.Vertical;
+        int lineHeight = (int)Math.Ceiling(fontSize * dpi / 72.0
+            * Font.FontFamily.GetLineSpacing(Font.Style) / Font.FontFamily.GetEmHeight(Font.Style));
+        int textHeight = Math.Max(ScalePixels(21, dpi), lineHeight + ScalePixels(6, dpi));
+        // A single-line text box draws its text at its top, so it is only one line tall; its field (Anchor
+        // left and right only) centres it vertically in the taller box.
+        address.Height = fileFilter.Height = fileSearch.Height = lineHeight;
+        navigationBar.RowStyles[0].Height = textHeight + fieldPadding.Vertical + 2 * fieldSpacing;
         tabs.ApplyDpi(dpi, fontSize);
         foreach (ExplorerTab tab in tabs.Pages)
             tab.ApplyDpi(dpi, fontSize, Font);
