@@ -283,6 +283,13 @@ internal sealed class ExplorerTabs : TabControl
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        // Dragging from the favourites tab's + or star button moves the window instead of clicking it.
+        if (pressedButton is { } pressed && pressed.Page == newTab &&
+            (Math.Abs(e.X - buttonPressOrigin.X) >= Px(5) || Math.Abs(e.Y - buttonPressOrigin.Y) >= Px(5)))
+        {
+            MoveWindowWithMouse();
+            return;
+        }
         if (dragPage is not null)
         {
             UpdateDrag(e.Location);
@@ -315,7 +322,9 @@ internal sealed class ExplorerTabs : TabControl
         {
             Point location = PointToClient(new Point(unchecked((short)(long)message.LParam),
                 unchecked((short)((long)message.LParam >> 16))));
-            if (location.Y < TopResizeBorder || (location.Y < HeaderBottom && !IsOverTab(location)))
+            // The favourites tab is title bar too, apart from its + and star buttons.
+            bool titleBar = !IsOverTab(location) || (IsOverNewTab(location) && HitButton(location) is null);
+            if (location.Y < TopResizeBorder || (location.Y < HeaderBottom && titleBar))
             {
                 message.Result = TransparentHit;
                 return;
@@ -326,6 +335,7 @@ internal sealed class ExplorerTabs : TabControl
         if (message.Msg == LeftButtonDown && HitButton(MousePositionInClient(message.LParam)) is { } button)
         {
             pressedButton = button;
+            buttonPressOrigin = MousePositionInClient(message.LParam);
             SetHoveredButton(button);
             Capture = true;
             InvalidateTab(button.Page);
@@ -394,6 +404,33 @@ internal sealed class ExplorerTabs : TabControl
         }
         base.WndProc(ref message);
     }
+
+    private Point buttonPressOrigin;
+
+    private bool IsOverNewTab(Point location) => GetTabRect(PageCount).Contains(location);
+
+    private void MoveWindowWithMouse()
+    {
+        TabButton? pressed = pressedButton;
+        pressedButton = null;
+        SetHoveredButton(null);
+        if (pressed is { } button)
+            InvalidateTab(button.Page);
+        Capture = false;
+        if (FindForm() is not { } form)
+            return;
+
+        // Hand the drag to Windows as if the title bar had been pressed, so it moves and snaps the window.
+        const int NonClientLeftButtonDown = 0x00A1; // WM_NCLBUTTONDOWN
+        const int CaptionHit = 2; // HTCAPTION
+        Point screen = Cursor.Position;
+        ReleaseCapture();
+        SendMessage(form.Handle, NonClientLeftButtonDown, CaptionHit, (screen.Y << 16) | (screen.X & 0xFFFF));
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReleaseCapture();
 
     private bool IsOverTab(Point location)
     {
@@ -516,7 +553,10 @@ internal sealed class ExplorerTabs : TabControl
     {
         Rectangle plus = GetButtonBounds(newTab, bounds);
         int left = plus.Right + Px(4);
-        return Rectangle.FromLTRB(left, plus.Top, Math.Max(left, bounds.Right - Px(4)), plus.Bottom);
+        // Just the star and the count, as DrawFavoritesButton lays them out; the rest of the tab is title bar.
+        int countWidth = TextRenderer.MeasureText($"({favoriteCount})", Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+        int right = Math.Min(bounds.Right - Px(4), left + Px(24) + countWidth + Px(8));
+        return Rectangle.FromLTRB(left, plus.Top, Math.Max(left, right), plus.Bottom);
     }
 
     private TabButton? HitButton(Point location)

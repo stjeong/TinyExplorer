@@ -160,6 +160,9 @@ internal sealed class ExplorerForm : Form
         navigationBar.Controls.Add(searchField, 4, 0);
         fileFilter.TextChanged += (_, _) => UpdateSearchResults();
         fileSearch.TextChanged += (_, _) => UpdateSearchResults();
+        // The toolbar's empty space moves the window, like the title bar above it.
+        navigationBar.MouseDown += MoveWindowFromToolbar;
+        navigationButtons.MouseDown += MoveWindowFromToolbar;
 
         statusText.Spring = true;
         statusText.TextAlign = ContentAlignment.MiddleLeft;
@@ -347,6 +350,25 @@ internal sealed class ExplorerForm : Form
     }
 
     private bool layingOutTitleBar;
+
+    private void MoveWindowFromToolbar(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left)
+            return;
+
+        // Hand the press to Windows as a title bar press, so it moves (and snaps) the window.
+        const int NonClientLeftButtonDown = 0x00A1; // WM_NCLBUTTONDOWN
+        Point screen = Cursor.Position;
+        ReleaseCapture();
+        SendMessage(Handle, NonClientLeftButtonDown, CaptionHit, (screen.Y << 16) | (screen.X & 0xFFFF));
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
 
     private void LayoutTitleBar()
     {
@@ -820,7 +842,9 @@ internal sealed class ExplorerForm : Form
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
-        navigationBar.Padding = new Padding(horizontal, gap, horizontal, gap);
+        // 3px above and below the fields (5px less than the 8px gap elsewhere) keeps the address bar compact.
+        int toolbarVertical = ScalePixels(3, dpi);
+        navigationBar.Padding = new Padding(horizontal, toolbarVertical, horizontal, toolbarVertical);
         navigationBar.ColumnStyles[3].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
         foreach (NavigationButton button in navigationButtons.Controls.OfType<NavigationButton>())
             button.ApplyDpi(dpi);
