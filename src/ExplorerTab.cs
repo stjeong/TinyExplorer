@@ -38,6 +38,9 @@ internal sealed class ExplorerTab : TabPage
     private readonly ToolStripMenuItem properties = new("Properties");
     private readonly ToolStripMenuItem mountImage = new("드라이브로 마운트");
     private readonly ToolStripMenuItem ejectDrive = new("Eject");
+    private readonly ToolStripMenuItem compressTo = new("Compress to");
+    private readonly ToolStripMenuItem extractAll = new("Extract All...");
+    private bool archiving;
     private readonly ToolStripSeparator newFolderSeparator = new();
     private readonly ToolStripSeparator appSeparator = new();
     private IReadOnlyList<ToolStripItem> borrowedItems = [];
@@ -290,8 +293,19 @@ internal sealed class ExplorerTab : TabPage
             if (ejectDrive.Tag is string driveRoot)
                 EjectDrive(driveRoot);
         };
+        var zipFile = new ToolStripMenuItem("ZIP File");
+        zipFile.Click += (_, _) => CompressSelection(Archives.Kind.Zip);
+        var tarFile = new ToolStripMenuItem("TAR File");
+        tarFile.Click += (_, _) => CompressSelection(Archives.Kind.Tar);
+        compressTo.DropDownItems.AddRange([zipFile, tarFile]);
+        extractAll.Click += (_, _) =>
+        {
+            if (extractAll.Tag is string archive)
+                ExtractArchive(archive);
+        };
         folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, new ToolStripSeparator(), toggleFavorite,
-            openWith, mountImage, ejectDrive, copyAsPath, properties, newFolderSeparator, newFolder, newTextDocument]);
+            openWith, mountImage, ejectDrive, compressTo, extractAll, copyAsPath, properties, newFolderSeparator, newFolder,
+            newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Right || e.Node is not { Tag: string path } node || node == thisPcNode)
@@ -469,6 +483,16 @@ internal sealed class ExplorerTab : TabPage
         }
         appSeparator.Available = path is not null && borrowedItems.Count > 0;
         openWith.Available = file is not null;
+        // Compress takes the selected rows when the clicked row is one of them, else just the clicked row.
+        string? clicked = fromList ? file?.FullName ?? path : null;
+        string[] toCompress = clicked is null ? []
+            : GetSelectedListPaths() is { Length: > 0 } selected && selected.Contains(clicked, StringComparer.OrdinalIgnoreCase)
+                ? selected
+                : [clicked];
+        compressTo.Tag = toCompress;
+        compressTo.Available = toCompress.Length > 0;
+        extractAll.Tag = file?.FullName;
+        extractAll.Available = file is not null && Archives.CanExtract(file.FullName);
         mountImage.Tag = file?.FullName;
         mountImage.Available = file is not null && VirtualDisk.IsDiskImage(file.FullName);
         // Eject is offered on the root of a drive mounted from a disk image.
@@ -1841,6 +1865,53 @@ internal sealed class ExplorerTab : TabPage
         {
             Status = $"파일을 열 수 없습니다. {ex.Message}";
             FolderChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void CompressSelection(Archives.Kind kind)
+    {
+        if (compressTo.Tag is not string[] { Length: > 0 } sources)
+            return;
+
+        string archive = Archives.ArchivePathFor(sources[0], kind);
+        _ = RunArchiveJobAsync(() => Archives.Create(kind, sources, archive), archive,
+            $"압축하는 중… {Path.GetFileName(archive)}", "Compress to");
+    }
+
+    private void ExtractArchive(string archive)
+    {
+        string destination = Archives.ExtractionFolderFor(archive);
+        _ = RunArchiveJobAsync(() => Archives.Extract(archive, destination), destination,
+            $"압축을 푸는 중… {Path.GetFileName(archive)}", "Extract All");
+    }
+
+    // Runs off the UI thread, then shows the folder with the new archive or extracted folder selected.
+    private async Task RunArchiveJobAsync(Action work, string result, string busyStatus, string caption)
+    {
+        if (archiving)
+            return;
+
+        archiving = true;
+        Status = busyStatus;
+        FolderChanged?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            await Task.Run(work);
+            if (!IsDisposed && string.Equals(CurrentPath, Path.GetDirectoryName(result), StringComparison.OrdinalIgnoreCase))
+                RefreshFolder(result);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
+            NotSupportedException or FormatException)
+        {
+            if (!IsDisposed)
+                MessageBox.Show(FindForm(), ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            archiving = false;
+            if (!IsDisposed && CurrentPath is not null && !string.Equals(CurrentPath, Path.GetDirectoryName(result),
+                StringComparison.OrdinalIgnoreCase))
+                FolderChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
