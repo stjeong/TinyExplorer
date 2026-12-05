@@ -829,7 +829,6 @@ internal sealed class ExplorerForm : Form
 
     private void DeleteEntries(ExplorerTab tab, FileSystemInfo[] entries)
     {
-        string? nextPath = tab.GetAdjacentFilePath();
         changingFiles = true;
         try
         {
@@ -861,7 +860,18 @@ internal sealed class ExplorerForm : Form
             }
 
             if (movedAny)
-                RefreshContainingFolder(entries[0].FullName, tab, nextPath);
+            {
+                // This list drops the deleted rows where they are; other tabs on the same folder reload it.
+                string[] gone = entries.Select(entry => entry.FullName)
+                    .Where(path => !File.Exists(path) && !Directory.Exists(path)).ToArray();
+                tab.RemoveListEntries(gone);
+                if (tab == ActiveTab)
+                    folderWatcher.IgnoreChangesFor(TimeSpan.FromSeconds(1));
+                string? folder = Path.GetDirectoryName(entries[0].FullName);
+                foreach (ExplorerTab other in tabs.Pages.Where(other => other != tab &&
+                    string.Equals(other.CurrentPath, folder, StringComparison.OrdinalIgnoreCase)))
+                    other.RefreshFolder();
+            }
             if (failures.Count > 0)
             {
                 string details = string.Join(Environment.NewLine, failures.Take(8));

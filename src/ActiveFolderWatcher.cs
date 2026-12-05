@@ -15,6 +15,19 @@ internal sealed class ActiveFolderWatcher : IDisposable
     private bool pending;
     private long firstChange;
     private long lastChange;
+    private long ignoreUntil;
+
+    // Drops the changes the app has just made and already shown, such as deleted rows it removed itself,
+    // including the notices for them still on their way.
+    internal void IgnoreChangesFor(TimeSpan period)
+    {
+        lock (gate)
+        {
+            ignoreUntil = Stopwatch.GetTimestamp() + (long)(period.TotalSeconds * Stopwatch.Frequency);
+            pending = false;
+            timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
 
     internal ActiveFolderWatcher(Control owner)
     {
@@ -61,6 +74,8 @@ internal sealed class ActiveFolderWatcher : IDisposable
         lock (gate)
         {
             if (watcher is null || watcher != source)
+                return;
+            if (Stopwatch.GetTimestamp() < ignoreUntil)
                 return;
 
             lastChange = Stopwatch.GetTimestamp();

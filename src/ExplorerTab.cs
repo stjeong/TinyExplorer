@@ -135,21 +135,6 @@ internal sealed class ExplorerTab : TabPage
         return true;
     }
 
-    internal string? GetAdjacentFilePath()
-    {
-        if (files.SelectedIndices.Count == 0 || files.Items.Count < 2)
-            return null;
-
-        int index = files.SelectedIndices[0];
-        for (int next = index + 1; next < files.Items.Count; next++)
-        {
-            if (files.Items[next] is { Selected: false, Tag: FileSystemInfo entry })
-                return entry.FullName;
-        }
-
-        return index > 0 ? (files.Items[index - 1].Tag as FileSystemInfo)?.FullName : null;
-    }
-
     internal ExplorerTab(bool hideHiddenItems, Dictionary<string, FolderSort> folderSorts, IReadOnlySet<string> favorites)
     {
         this.folderSorts = folderSorts;
@@ -210,7 +195,7 @@ internal sealed class ExplorerTab : TabPage
         tree.AfterSelect += (_, e) =>
         {
             if (!reorderingTree && e.Node is { Tag: string } node)
-                ShowLocation(node);
+                ShowLocation(node, pendingSelection);
         };
         tree.MouseDown += (_, e) =>
         {
@@ -680,7 +665,50 @@ internal sealed class ExplorerTab : TabPage
     internal void GoUp()
     {
         if (CanSearch && tree.SelectedNode is { } node)
-            tree.SelectedNode = node.Parent ?? thisPcNode;
+            SelectNodeFrom(node.Parent ?? thisPcNode, CurrentPath);
+    }
+
+    // The selection passed to the next folder shown through the tree's AfterSelect.
+    private FileSelection? pendingSelection;
+
+    // Shows a folder; when it holds the folder just left (going up or back to a parent), that folder is the
+    // selected row, as in Windows Explorer.
+    private void SelectNodeFrom(TreeNode node, string? previousPath)
+    {
+        FileSelection? selection = node.Tag is string path ? SelectionOfChild(path, previousPath) : null;
+        if (tree.SelectedNode == node)
+        {
+            ShowLocation(node, selection);
+            return;
+        }
+
+        pendingSelection = selection;
+        try
+        {
+            tree.SelectedNode = node;
+        }
+        finally
+        {
+            pendingSelection = null;
+        }
+    }
+
+    private static FileSelection? SelectionOfChild(string folder, string? previousPath)
+    {
+        if (previousPath is null || !Path.IsPathFullyQualified(folder))
+            return null;
+
+        string parent = Path.TrimEndingDirectorySeparator(folder);
+        string previous = Path.TrimEndingDirectorySeparator(previousPath);
+        string prefix = parent + Path.DirectorySeparatorChar;
+        if (parent.EndsWith(Path.DirectorySeparatorChar))
+            prefix = parent;
+        if (!previous.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || previous.Length <= prefix.Length)
+            return null;
+
+        string childName = previous[prefix.Length..].Split(Path.DirectorySeparatorChar)[0];
+        string child = Path.Combine(parent.EndsWith(Path.DirectorySeparatorChar) ? parent : parent + Path.DirectorySeparatorChar, childName);
+        return new FileSelection([child], child);
     }
 
     // Shows a folder anywhere on disk in this tab, as a new tab would open it. False when it could not be reached.
@@ -756,10 +784,7 @@ internal sealed class ExplorerTab : TabPage
         movingInHistory = true;
         try
         {
-            if (tree.SelectedNode == node)
-                ShowLocation(node);
-            else
-                tree.SelectedNode = node;
+            SelectNodeFrom(node, CurrentPath);
         }
         finally
         {
@@ -786,6 +811,59 @@ internal sealed class ExplorerTab : TabPage
 
     // After a folder is deleted: if the tree selection is on it (or inside it), move to the sibling above,
     // else the sibling below, else the parent; then drop the folder's node and refresh.
+    // After a delete in this list: drop the deleted rows in place instead of reloading the folder, so the list
+    // keeps its scroll position, the rows below move up, and the row now at the first deleted row's place is
+    // selected, as in Windows Explorer.
+    internal void RemoveListEntries(IReadOnlyCollection<string> paths)
+    {
+        if (paths.Count == 0)
+            return;
+
+        var removed = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        bool IsRemoved(ListViewItem row) => row.Tag is FileSystemInfo entry && removed.Contains(entry.FullName);
+        int firstRemoved = -1;
+        files.BeginUpdate();
+        try
+        {
+            for (int index = files.Items.Count - 1; index >= 0; index--)
+            {
+                if (!IsRemoved(files.Items[index]))
+                    continue;
+                files.Items.RemoveAt(index);
+                firstRemoved = index;
+            }
+            folderRows.RemoveAll(IsRemoved);
+            files.SelectedIndices.Clear();
+            if (firstRemoved >= 0 && files.Items.Count > 0)
+            {
+                ListViewItem next = files.Items[Math.Min(firstRemoved, files.Items.Count - 1)];
+                next.Selected = true;
+                next.Focused = true;
+            }
+        }
+        finally
+        {
+            files.EndUpdate();
+        }
+
+        // Deleted folders leave the tree too; the folder shown here is their parent, so it stays selected.
+        foreach (string path in removed)
+        {
+            if (FindLoadedNode(path) is { } node && node != tree.SelectedNode)
+            {
+                if (node == directRoot)
+                    directRoot = null;
+                node.Remove();
+            }
+        }
+
+        int folderCount = folderRows.Count(row => row.Tag is DirectoryInfo);
+        Status = $"파일 {folderRows.Count - folderCount:N0}개  |  폴더 {folderCount:N0}개";
+        emptyFolder.Visible = folderRows.Count == 0;
+        PositionEmptyFolderMessage();
+        FolderChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     internal void RemoveDeletedFolder(string path)
     {
         TreeNode? node = FindLoadedNode(path);
