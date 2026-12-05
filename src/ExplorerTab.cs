@@ -417,7 +417,12 @@ internal sealed class ExplorerTab : TabPage
                 startingRename = false;
             }
         };
-        files.BeforeLabelEdit += (_, e) => e.CancelEdit = !startingRename;
+        files.BeforeLabelEdit += (_, e) =>
+        {
+            e.CancelEdit = !startingRename;
+            if (!e.CancelEdit && e.Item >= 0 && e.Item < files.Items.Count && files.Items[e.Item].Tag is FileInfo file)
+                SelectNameWithoutExtension(file.Name);
+        };
         files.AfterLabelEdit += FinishRename;
         tree.Nodes.Add(thisPcNode);
         LoadDrives();
@@ -946,6 +951,28 @@ internal sealed class ExplorerTab : TabPage
         return Walk(tree.Nodes).FirstOrDefault(candidate => candidate != thisPcNode && candidate.Tag is string nodePath &&
             string.Equals(Path.TrimEndingDirectorySeparator(nodePath), target, StringComparison.OrdinalIgnoreCase));
     }
+
+    // Like Windows Explorer, renaming a file starts with its name selected but not its extension. Names with no
+    // extension, or that start with their only dot (.gitignore), keep the whole name selected.
+    private void SelectNameWithoutExtension(string name)
+    {
+        int stem = name.LastIndexOf('.');
+        if (stem <= 0)
+            return;
+
+        // The list selects the whole name when it opens its edit box, so the selection is set after that.
+        BeginInvoke(() =>
+        {
+            const int GetEditControl = 0x1018; // LVM_GETEDITCONTROL
+            const int SetSelection = 0x00B1; // EM_SETSEL
+            nint edit = SendMessagePointer(files.Handle, GetEditControl, 0, 0);
+            if (edit != 0)
+                SendMessagePointer(edit, SetSelection, 0, stem);
+        });
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessagePointer(nint window, int message, nint wParam, nint lParam);
 
     private const int ControlKey = 8; // KeyState bit for the Ctrl key during a drag
     private ListViewItem? dropHighlight;
