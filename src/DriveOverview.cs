@@ -11,6 +11,7 @@ internal sealed class DriveOverview : Panel
         ColumnCount = 1
     };
     private int requestVersion;
+    private string? selectedPath;
     private int dpi = 96;
 
     /// <summary>Raised with the drive's root path when one of its rows is double-clicked.</summary>
@@ -23,7 +24,11 @@ internal sealed class DriveOverview : Panel
         BackColor = SystemColors.Window;
         ForeColor = SystemColors.WindowText;
         AccessibleName = "드라이브 사용량";
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         Controls.Add(rows);
+        // A click beside the rows clears the selection, as in a list.
+        MouseDown += (_, _) => SelectRow(null);
+        rows.MouseDown += (_, _) => SelectRow(null);
     }
 
     internal async Task LoadDrivesAsync(string[] paths)
@@ -52,49 +57,70 @@ internal sealed class DriveOverview : Panel
     private void ShowUsage(DriveUsage[] usages)
     {
         long largestCapacity = usages.Length == 0 ? 0 : usages.Max(usage => usage.TotalBytes);
-        var controls = new List<Control>();
+        var driveRows = new List<Control>();
         foreach (DriveUsage usage in usages)
         {
-            int first = controls.Count;
-            controls.Add(CreateLabel(usage.Path));
+            var parts = new List<Control>
+            {
+                // A drive mounted from a disk image says so, with the image's path when Windows names it.
+                CreateLabel(usage.ImageFile switch
+                {
+                    null => usage.Path,
+                    "" => $"{usage.Path}   ·   VHDX 드라이브",
+                    var image => $"{usage.Path}   ·   VHDX 드라이브 ({image})"
+                })
+            };
             if (usage.TotalBytes > 0)
             {
                 double fraction = Math.Clamp((double)usage.UsedBytes / usage.TotalBytes, 0, 1);
                 double relativeCapacity = (double)usage.TotalBytes / largestCapacity;
                 bool lowSpace = usage.TotalBytes - usage.UsedBytes < usage.TotalBytes / 10m;
-                var bar = new UsageBar(relativeCapacity, fraction, lowSpace)
+                parts.Add(new UsageBar(relativeCapacity, fraction, lowSpace)
                 {
                     Anchor = AnchorStyles.Left | AnchorStyles.Right,
                     AccessibleRole = AccessibleRole.ProgressBar,
                     AccessibleName = $"{usage.Path} 전체 {FormatBytes(usage.TotalBytes)}, 사용량 {fraction:P0}"
-                };
-                controls.Add(bar);
-                controls.Add(CreateLabel($"사용 {FormatBytes(usage.UsedBytes)} / 전체 {FormatBytes(usage.TotalBytes)} ({fraction:P0})"));
+                });
+                parts.Add(CreateLabel($"사용 {FormatBytes(usage.UsedBytes)} / 전체 {FormatBytes(usage.TotalBytes)} ({fraction:P0})"));
             }
             else
             {
-                controls.Add(CreateLabel("용량 정보를 확인할 수 없습니다."));
+                parts.Add(CreateLabel("용량 정보를 확인할 수 없습니다."));
             }
 
-            string path = usage.Path;
-            foreach (Control control in controls.Skip(first))
-                control.DoubleClick += (_, _) => DriveActivated?.Invoke(path);
+            var row = new DriveRow(usage.Path, parts);
+            row.Selecting += SelectRow;
+            row.Activated += () => DriveActivated?.Invoke(row.DrivePath);
+            row.Selected = string.Equals(row.DrivePath, selectedPath, StringComparison.OrdinalIgnoreCase);
+            driveRows.Add(row);
         }
 
-        ReplaceRows(controls.Count > 0 ? controls : [CreateLabel("표시할 드라이브가 없습니다.")]);
+        ReplaceRows(driveRows.Count > 0 ? driveRows : [CreateLabel("표시할 드라이브가 없습니다.")]);
+    }
+
+    // One drive is selected at a time, like a list row; the selection outlives a reload of the drives.
+    private void SelectRow(DriveRow? selected)
+    {
+        selectedPath = selected?.DrivePath;
+        foreach (DriveRow row in rows.Controls.OfType<DriveRow>())
+            row.Selected = row == selected;
     }
 
     internal void ApplyDpi(int newDpi)
     {
         dpi = newDpi;
         int gap = ExplorerForm.ScalePixels(6, dpi);
-        rows.Padding = new Padding(3 * gap);
-        int barHeight = ExplorerForm.ScalePixels(16, dpi);
+        rows.Padding = new Padding(2 * gap);
+        DriveRow? last = rows.Controls.OfType<DriveRow>().LastOrDefault();
         foreach (Control control in rows.Controls)
         {
-            control.Margin = new Padding(0, 0, 0, control is UsageBar ? gap : 2 * gap);
-            if (control is UsageBar)
-                control.Height = barHeight;
+            // Rows touch; the divider at each row's bottom separates them.
+            control.Margin = Padding.Empty;
+            if (control is DriveRow row)
+            {
+                row.ShowDivider = row != last;
+                row.ApplyDpi(dpi);
+            }
         }
         rows.PerformLayout();
     }
@@ -123,22 +149,119 @@ internal sealed class DriveOverview : Panel
         Anchor = AnchorStyles.Left
     };
 
+    // A drive's name, usage bar and size line, acting together as one list row: grey while the mouse is over
+    // it, a darker grey while selected, and a double-click opens the drive.
+    private sealed class DriveRow : TableLayoutPanel
+    {
+        private readonly List<Control> parts;
+        private bool hovered;
+        private bool selected;
+
+        internal DriveRow(string drivePath, List<Control> parts)
+        {
+            DrivePath = drivePath;
+            this.parts = parts;
+            ColumnCount = 1;
+            ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            AccessibleRole = AccessibleRole.ListItem;
+            AccessibleName = drivePath;
+            foreach (Control part in parts)
+                Controls.Add(part, 0, Controls.Count);
+            foreach (Control control in parts.Append(this))
+            {
+                control.MouseEnter += (_, _) => SetHovered(true);
+                control.MouseLeave += (_, _) => SetHovered(ClientRectangle.Contains(PointToClient(Cursor.Position)));
+                control.MouseDown += (_, e) =>
+                {
+                    if (e.Button == MouseButtons.Left)
+                        Selecting?.Invoke(this);
+                };
+                control.DoubleClick += (_, _) => Activated?.Invoke();
+            }
+            UpdateColors();
+        }
+
+        internal string DrivePath { get; }
+
+        // A grey line along the bottom, between this drive and the next.
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool ShowDivider { get; set; }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (!ShowDivider || ClientSize.Width == 0)
+                return;
+            using var divider = new Pen(ExplorerColors.Divider);
+            e.Graphics.DrawLine(divider, 0, ClientSize.Height - 1, ClientSize.Width - 1, ClientSize.Height - 1);
+        }
+
+        internal event Action<DriveRow>? Selecting;
+
+        internal event Action? Activated;
+
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool Selected
+        {
+            get => selected;
+            set
+            {
+                if (selected == value)
+                    return;
+                selected = value;
+                UpdateColors();
+            }
+        }
+
+        internal void ApplyDpi(int dpi)
+        {
+            int gap = ExplorerForm.ScalePixels(6, dpi);
+            Padding = new Padding(2 * gap, gap, 2 * gap, gap);
+            foreach (Control part in parts)
+            {
+                part.Margin = new Padding(0, 0, 0, part is UsageBar ? gap : part == parts[^1] ? 0 : gap / 2);
+                if (part is UsageBar)
+                    part.Height = ExplorerForm.ScalePixels(16, dpi);
+            }
+        }
+
+        private void SetHovered(bool value)
+        {
+            if (hovered == value)
+                return;
+            hovered = value;
+            UpdateColors();
+        }
+
+        private void UpdateColors()
+        {
+            Color background = selected ? ExplorerColors.Pressed : hovered ? ExplorerColors.Hover : ExplorerColors.Surface;
+            BackColor = background;
+            foreach (Control part in parts)
+                part.BackColor = background;
+        }
+    }
+
     private static DriveUsage ReadUsage(string path)
     {
+        string? imageFile = VirtualDisk.FindImageFile(path);
         try
         {
             var drive = new DriveInfo(path);
             if (drive.IsReady)
             {
                 long total = drive.TotalSize;
-                return new DriveUsage(path, total, Math.Clamp(total - drive.TotalFreeSpace, 0, total));
+                return new DriveUsage(path, total, Math.Clamp(total - drive.TotalFreeSpace, 0, total), imageFile);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // A drive can be removed or become unavailable while it is being read.
         }
-        return new DriveUsage(path, 0, 0);
+        return new DriveUsage(path, 0, 0, imageFile);
     }
 
     private static string FormatBytes(long bytes)
@@ -153,7 +276,7 @@ internal sealed class DriveOverview : Panel
         return unit == 0 ? $"{bytes:N0} {Units[unit]}" : $"{value:N1} {Units[unit]}";
     }
 
-    private readonly record struct DriveUsage(string Path, long TotalBytes, long UsedBytes);
+    private readonly record struct DriveUsage(string Path, long TotalBytes, long UsedBytes, string? ImageFile = null);
 
     private sealed class UsageBar(double relativeCapacity, double usedFraction, bool lowSpace) : Control
     {

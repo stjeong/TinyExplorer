@@ -36,6 +36,8 @@ internal sealed class ExplorerTab : TabPage
     private readonly ToolStripMenuItem openWith = new("Open with");
     private readonly ToolStripMenuItem copyAsPath = new("Copy as path");
     private readonly ToolStripMenuItem properties = new("Properties");
+    private readonly ToolStripMenuItem mountImage = new("드라이브로 마운트");
+    private readonly ToolStripMenuItem ejectDrive = new("Eject");
     private readonly ToolStripSeparator newFolderSeparator = new();
     private readonly ToolStripSeparator appSeparator = new();
     private IReadOnlyList<ToolStripItem> borrowedItems = [];
@@ -269,8 +271,18 @@ internal sealed class ExplorerTab : TabPage
                 MessageBox.Show(owner, $"속성 창을 열 수 없습니다.\n{itemPath}", "Properties",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
         };
+        mountImage.Click += (_, _) =>
+        {
+            if (mountImage.Tag is string imagePath)
+                MountImage(imagePath);
+        };
+        ejectDrive.Click += (_, _) =>
+        {
+            if (ejectDrive.Tag is string driveRoot)
+                EjectDrive(driveRoot);
+        };
         folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, new ToolStripSeparator(), toggleFavorite,
-            openWith, copyAsPath, properties, newFolderSeparator, newFolder, newTextDocument]);
+            openWith, mountImage, ejectDrive, copyAsPath, properties, newFolderSeparator, newFolder, newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Right || e.Node is not { Tag: string path } node || node == thisPcNode)
@@ -339,7 +351,23 @@ internal sealed class ExplorerTab : TabPage
                 return;
 
             string[] paths = item.Selected ? GetSelectedListPaths() : [entry.FullName];
-            files.DoDragDrop(new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy);
+            files.DoDragDrop(new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy | DragDropEffects.Move);
+        };
+        // Dropping files on a folder in the list moves them into it (Ctrl copies), as in Windows Explorer.
+        files.AllowDrop = true;
+        files.DragEnter += (_, e) => UpdateDropTarget(e);
+        files.DragOver += (_, e) => UpdateDropTarget(e);
+        files.DragLeave += (_, _) => SetDropHighlight(null);
+        files.DragDrop += (_, e) =>
+        {
+            ListViewItem? target = dropHighlight;
+            SetDropHighlight(null);
+            if (target?.Tag is not DirectoryInfo folder || e.Data?.GetData(DataFormats.FileDrop) is not string[] sources)
+                return;
+
+            bool copy = (e.KeyState & ControlKey) != 0;
+            // Run after the drag finishes, so the drag source (often this same list) is not held by the transfer.
+            BeginInvoke(() => TransferInto(folder.FullName, sources, copy));
         };
         files.KeyDown += (_, e) =>
         {
@@ -427,6 +455,12 @@ internal sealed class ExplorerTab : TabPage
         }
         appSeparator.Available = path is not null && borrowedItems.Count > 0;
         openWith.Available = file is not null;
+        mountImage.Tag = file?.FullName;
+        mountImage.Available = file is not null && VirtualDisk.IsDiskImage(file.FullName);
+        // Eject is offered on the root of a drive mounted from a disk image.
+        ejectDrive.Tag = path;
+        ejectDrive.Available = file is null && path is not null && VirtualDisk.IsDriveRoot(path) &&
+            VirtualDisk.FindImageFile(path) is not null;
         string? itemPath = file?.FullName ?? path;
         properties.Tag = copyAsPath.Tag = itemPath;
         properties.Available = copyAsPath.Available = itemPath is not null;
@@ -668,7 +702,21 @@ internal sealed class ExplorerTab : TabPage
         };
         Color secondary = ExplorerColors.SecondaryText;
         row.SubItems[1].ForeColor = row.SubItems[2].ForeColor = secondary;
+        if (IsEncrypted(entry))
+            row.ForeColor = ExplorerColors.EncryptedText;
         return row;
+    }
+
+    private static bool IsEncrypted(FileSystemInfo entry)
+    {
+        try
+        {
+            return entry.Attributes.HasFlag(FileAttributes.Encrypted);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     internal bool CanGoBack => historyCurrent?.Previous is not null;
@@ -793,6 +841,102 @@ internal sealed class ExplorerTab : TabPage
         return Walk(tree.Nodes).FirstOrDefault(candidate => candidate != thisPcNode && candidate.Tag is string nodePath &&
             string.Equals(Path.TrimEndingDirectorySeparator(nodePath), target, StringComparison.OrdinalIgnoreCase));
     }
+
+    private const int ControlKey = 8; // KeyState bit for the Ctrl key during a drag
+    private ListViewItem? dropHighlight;
+
+    private void UpdateDropTarget(DragEventArgs e)
+    {
+        Point point = files.PointToClient(new Point(e.X, e.Y));
+        ListViewItem? target = files.GetItemAt(point.X, point.Y);
+        string[]? sources = e.Data?.GetData(DataFormats.FileDrop) as string[];
+        if (target?.Tag is not DirectoryInfo folder || sources is not { Length: > 0 } || !CanDropInto(folder.FullName, sources))
+        {
+            SetDropHighlight(null);
+            e.Effect = DragDropEffects.None;
+            return;
+        }
+
+        SetDropHighlight(target);
+        bool copy = (e.KeyState & ControlKey) != 0;
+        e.Effect = copy ? e.AllowedEffect & DragDropEffects.Copy : e.AllowedEffect & DragDropEffects.Move;
+        if (e.Effect == DragDropEffects.None)
+            e.Effect = e.AllowedEffect & (DragDropEffects.Move | DragDropEffects.Copy);
+    }
+
+    // A folder cannot take itself or a folder it is inside of.
+    private static bool CanDropInto(string folder, string[] sources)
+    {
+        string target = Path.TrimEndingDirectorySeparator(folder);
+        foreach (string source in sources)
+        {
+            string item = Path.TrimEndingDirectorySeparator(source);
+            if (string.Equals(item, target, StringComparison.OrdinalIgnoreCase) ||
+                target.StartsWith(item + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
+    }
+
+    // The drop-target highlight Windows Explorer draws on the folder under the pointer.
+    private void SetDropHighlight(ListViewItem? item)
+    {
+        if (dropHighlight == item)
+            return;
+        if (dropHighlight is { ListView: not null } previous)
+            SetItemDropHighlight(previous.Index, false);
+        dropHighlight = item;
+        if (item is not null)
+            SetItemDropHighlight(item.Index, true);
+    }
+
+    private void SetItemDropHighlight(int index, bool on)
+    {
+        const int SetItemState = 0x102B; // LVM_SETITEMSTATE
+        const uint DropHighlighted = 0x8; // LVIS_DROPHILITED
+        var state = new ListViewItemState { Mask = 0x8 /* LVIF_STATE */, State = on ? DropHighlighted : 0, StateMask = DropHighlighted };
+        SendMessage(files.Handle, SetItemState, index, ref state);
+    }
+
+    private void TransferInto(string folder, string[] sources, bool copy)
+    {
+        // Items already in that folder stay where they are.
+        sources = sources.Where(source => !string.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(source)),
+            Path.TrimEndingDirectorySeparator(folder), StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (sources.Length == 0)
+            return;
+
+        try
+        {
+            nint owner = FindForm()?.Handle ?? Handle;
+            if (copy)
+                ShellFileOperation.Copy(sources, folder, owner);
+            else
+                ShellFileOperation.Move(sources, folder, owner);
+        }
+        catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(FindForm(), ex.Message, copy ? "복사" : "이동", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        RefreshCurrentView();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ListViewItemState // the leading fields of LVITEM
+    {
+        public uint Mask;
+        public int Item;
+        public int SubItem;
+        public uint State;
+        public uint StateMask;
+        public nint Text;
+        public int TextMax;
+        public int Image;
+        public nint Param;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessage(nint window, int message, nint wParam, ref ListViewItemState lParam);
 
     internal void RefreshCurrentView()
     {
@@ -1033,16 +1177,60 @@ internal sealed class ExplorerTab : TabPage
 
     private void LoadDrives()
     {
-        int restrictedDrives = ReadDriveRestrictions();
         foreach (TreeNode node in DriveNodes.ToArray())
             node.Remove();
+        foreach (string drive in ListDrives())
+            tree.Nodes.Add(CreateNode(drive, drive));
+        FolderChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static IEnumerable<string> ListDrives()
+    {
+        int restrictedDrives = ReadDriveRestrictions();
         foreach (DriveInfo drive in DriveInfo.GetDrives().OrderBy(drive => drive.Name, StringComparer.OrdinalIgnoreCase))
         {
             int letter = char.ToUpperInvariant(drive.Name[0]) - 'A';
             if (letter is >= 0 and < 26 && (restrictedDrives & (1 << letter)) != 0)
                 continue;
-            tree.Nodes.Add(CreateNode(drive.Name, drive.Name));
+            yield return drive.Name;
         }
+    }
+
+    // After a drive arrives or leaves (a disk image mounted or ejected, a USB stick): add and remove only the
+    // changed drive nodes, so the other drives keep their expanded folders. A tab inside a removed drive goes
+    // back to This PC.
+    internal void UpdateDrives()
+    {
+        var drives = ListDrives().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        TreeNode[] existing = DriveNodes.ToArray();
+        bool changed = false;
+        foreach (TreeNode node in existing)
+        {
+            if (node.Tag is string path && drives.Contains(path))
+                continue;
+            for (TreeNode? selected = tree.SelectedNode; selected is not null; selected = selected.Parent)
+            {
+                if (selected == node)
+                {
+                    tree.SelectedNode = thisPcNode;
+                    break;
+                }
+            }
+            node.Remove();
+            changed = true;
+        }
+
+        var known = existing.Select(node => node.Tag).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string drive in drives.Where(drive => !known.Contains(drive)))
+        {
+            tree.Nodes.Add(CreateNode(drive, drive));
+            changed = true;
+        }
+
+        if (!changed)
+            return;
+        if (tree.SelectedNode == thisPcNode)
+            ShowLocation(thisPcNode);
         FolderChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -1275,6 +1463,8 @@ internal sealed class ExplorerTab : TabPage
         {
             DirectoryInfo directory = directories[index];
             children[index] = existing.GetValueOrDefault(directory.FullName) ?? CreateNode(directory.Name, directory.FullName);
+            // Encrypted folders show in the tree as in the list; Color.Empty keeps the tree's own colour.
+            children[index].ForeColor = IsEncrypted(directory) ? ExplorerColors.EncryptedText : Color.Empty;
         }
         if (node.Nodes.Cast<TreeNode>().SequenceEqual(children))
             return;
@@ -1503,6 +1693,13 @@ internal sealed class ExplorerTab : TabPage
             return;
         }
 
+        // Enter on a disk image mounts it, as the menu's 드라이브로 마운트 does.
+        if (VirtualDisk.IsDiskImage(entry.FullName))
+        {
+            MountImage(entry.FullName);
+            return;
+        }
+
         try
         {
             Process.Start(new ProcessStartInfo(entry.FullName) { UseShellExecute = true });
@@ -1511,6 +1708,35 @@ internal sealed class ExplorerTab : TabPage
         {
             Status = $"파일을 열 수 없습니다. {ex.Message}";
             FolderChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    // The new drive shows up through the form's device-change notice, which calls UpdateDrives.
+    private void MountImage(string imagePath)
+    {
+        try
+        {
+            VirtualDisk.Mount(imagePath);
+            Status = $"드라이브로 마운트하는 중… {Path.GetFileName(imagePath)}";
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(FindForm(), $"드라이브로 마운트할 수 없습니다.\n{imagePath}\n{ex.Message}", "드라이브로 마운트",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        FolderChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void EjectDrive(string driveRoot)
+    {
+        try
+        {
+            VirtualDisk.Eject(driveRoot, FindForm()?.Handle ?? Handle);
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or COMException)
+        {
+            MessageBox.Show(FindForm(), $"드라이브를 꺼낼 수 없습니다.\n{driveRoot}\n{ex.Message}", "Eject",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 }

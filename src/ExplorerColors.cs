@@ -5,6 +5,8 @@ internal static class ExplorerColors
 {
     internal static Color Surface => SystemColors.Window;
     internal static Color Text => SystemColors.WindowText;
+    // Names of EFS-encrypted files and folders.
+    internal static Color EncryptedText => SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(202, 96, 0);
     internal static Color SecondaryText => SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(96, 96, 96);
     internal static Color DisabledText => SystemInformation.HighContrast ? SystemColors.GrayText : Color.FromArgb(160, 160, 160);
     internal static Color TitleBar => SystemInformation.HighContrast ? SystemColors.Control : Color.FromArgb(232, 232, 232);

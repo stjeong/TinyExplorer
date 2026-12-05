@@ -24,6 +24,10 @@ internal sealed class ExplorerForm : Form
     };
     // The former menu bar's 파일, 보기 and 도움말; they now open from the tab header's menu.
     private readonly ToolStripMenuItem[] appMenu;
+    // The tab header menu's own items, shown above the app menus for the tab that was right-clicked.
+    private readonly ToolStripMenuItem closeOtherTabs = new("Close other tabs");
+    private readonly ToolStripItem[] tabMenuItems;
+    private ExplorerTab? menuTab;
     private readonly CaptionButton minimizeButton = new(CaptionButton.Kind.Minimize);
     private readonly CaptionButton maximizeButton = new(CaptionButton.Kind.Maximize);
     private readonly CaptionButton closeButton = new(CaptionButton.Kind.Close);
@@ -143,6 +147,12 @@ internal sealed class ExplorerForm : Form
         help.DropDownItems.Add(new ToolStripMenuItem("윈도우 탐색기 재시작", null, async (_, _) => await RestartWindowsExplorerAsync()));
         help.DropDownItems.Add(new ToolStripMenuItem("정보", null, (_, _) => ShowAbout()));
         appMenu = [file, view, help];
+        closeOtherTabs.Click += (_, _) =>
+        {
+            if (menuTab is { } keep)
+                CloseOtherTabs(keep);
+        };
+        tabMenuItems = [closeOtherTabs, new ToolStripSeparator(), .. appMenu];
 
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -323,6 +333,20 @@ internal sealed class ExplorerForm : Form
     // header row takes its place.
     protected override void WndProc(ref Message m)
     {
+        // A drive arrived or left (a disk image mounted or ejected, a USB stick): update every tab's drives.
+        const int DeviceChange = 0x0219; // WM_DEVICECHANGE
+        const int DeviceArrival = 0x8000, DeviceRemoveComplete = 0x8004; // DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE
+        if (m.Msg == DeviceChange && (m.WParam == DeviceArrival || m.WParam == DeviceRemoveComplete) && !drivesUpdateQueued)
+        {
+            drivesUpdateQueued = true;
+            BeginInvoke(() =>
+            {
+                drivesUpdateQueued = false;
+                foreach (ExplorerTab tab in tabs.Pages)
+                    tab.UpdateDrives();
+            });
+        }
+
         if (m.Msg == NcCalcSize && m.WParam != 0)
         {
             var before = Marshal.PtrToStructure<NativeRect>(m.LParam);
@@ -361,6 +385,7 @@ internal sealed class ExplorerForm : Form
     }
 
     private bool layingOutTitleBar;
+    private bool drivesUpdateQueued;
 
     // A shortcut named DiskSpace (spaces and case ignored) in the user's or the common Start menu.
     private static string? FindDiskSpaceShortcut()
@@ -969,8 +994,21 @@ internal sealed class ExplorerForm : Form
 
     private void ShowTabContextMenu(ExplorerTab tab, Point location)
     {
-        // The tab header offers the same menu as its folder in the tree, followed by the app's menus.
-        tab.ShowCurrentFolderMenu(tabs, location, appMenu);
+        // The tab header offers the same menu as its folder in the tree, followed by the tab's own items and
+        // the app's menus.
+        menuTab = tab;
+        closeOtherTabs.Enabled = tabs.PageCount > 1;
+        tab.ShowCurrentFolderMenu(tabs, location, tabMenuItems);
+    }
+
+    private void CloseOtherTabs(ExplorerTab keep)
+    {
+        if (!tabs.TabPages.Contains(keep))
+            return;
+
+        tabs.SelectedTab = keep;
+        foreach (ExplorerTab tab in tabs.Pages.Where(tab => tab != keep).ToArray())
+            CloseTab(tab);
     }
 
     private static ToolStripMenuItem? FindShortcut(IEnumerable<ToolStripItem> items, Keys keys)
