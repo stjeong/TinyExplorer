@@ -116,8 +116,31 @@ internal sealed class ExplorerTab : TabPage
     internal bool TryCutSelection()
     {
         string[] paths = files.Focused ? GetSelectedListPaths() : [];
-        return paths.Length > 0 && PutOnClipboard(paths, DragDropEffects.Move, "잘라내기");
+        if (paths.Length == 0 || !PutOnClipboard(paths, DragDropEffects.Move, "잘라내기"))
+            return paths.Length > 0;
+        CutMarks.Set(paths);
+        return true;
     }
+
+    // Dims the icons of cut rows (LVIS_CUT), as Windows Explorer does; all rows when the cut paths changed,
+    // or just the rows being added.
+    private void MarkCutRows(IEnumerable<ListViewItem> rows, bool clearOthers)
+    {
+        if (!files.IsHandleCreated || (CutMarks.IsEmpty && !clearOthers))
+            return;
+
+        const uint Cut = 0x4; // LVIS_CUT
+        foreach (ListViewItem row in rows)
+        {
+            bool cut = row.Tag is FileSystemInfo entry && CutMarks.Contains(entry.FullName);
+            if (!cut && !clearOthers)
+                continue;
+            var state = new ListViewItemState { Mask = 0x8 /* LVIF_STATE */, State = cut ? Cut : 0, StateMask = Cut };
+            SendMessage(files.Handle, 0x102B /* LVM_SETITEMSTATE */, row.Index, ref state);
+        }
+    }
+
+    private void OnCutMarksChanged() => MarkCutRows(files.Items.Cast<ListViewItem>(), clearOthers: true);
 
     private bool PutOnClipboard(string[] paths, DragDropEffects dropEffect, string caption)
     {
@@ -139,6 +162,7 @@ internal sealed class ExplorerTab : TabPage
     {
         this.folderSorts = folderSorts;
         this.favorites = favorites;
+        CutMarks.Changed += OnCutMarksChanged;
         Text = ThisPc;
         BackColor = ExplorerColors.Surface;
         split.BackColor = ExplorerColors.Border;
@@ -597,7 +621,10 @@ internal sealed class ExplorerTab : TabPage
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             CancelFolderLoad();
+            CutMarks.Changed -= OnCutMarksChanged;
+        }
         base.Dispose(disposing);
         if (disposing)
         {
@@ -1620,6 +1647,7 @@ internal sealed class ExplorerTab : TabPage
         {
             files.EndUpdate();
         }
+        MarkCutRows(items, clearOthers: false);
     }
 
     private sealed class EntrySorter : System.Collections.IComparer

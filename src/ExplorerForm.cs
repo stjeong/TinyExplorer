@@ -347,6 +347,10 @@ internal sealed class ExplorerForm : Form
             });
         }
 
+        const int ClipboardUpdate = 0x031D; // WM_CLIPBOARDUPDATE
+        if (m.Msg == ClipboardUpdate)
+            SyncCutMarks();
+
         if (m.Msg == NcCalcSize && m.WParam != 0)
         {
             var before = Marshal.PtrToStructure<NativeRect>(m.LParam);
@@ -374,7 +378,35 @@ internal sealed class ExplorerForm : Form
         base.OnHandleCreated(e);
         // Recalculate the frame now that WM_NCCALCSIZE drops the caption.
         SetWindowPos(Handle, 0, 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010);
+        // Cut items stay dimmed only while the clipboard still holds them.
+        AddClipboardFormatListener(Handle);
     }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        RemoveClipboardFormatListener(Handle);
+        base.OnHandleDestroyed(e);
+    }
+
+    private void SyncCutMarks()
+    {
+        try
+        {
+            CutMarks.SyncWithClipboard(IsCutOnClipboard(), Clipboard.GetFileDropList().OfType<string>());
+        }
+        catch (ExternalException)
+        {
+            // Another program has the clipboard open; the next change notice tries again.
+        }
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AddClipboardFormatListener(nint window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RemoveClipboardFormatListener(nint window);
 
     protected override void OnResize(EventArgs e)
     {
