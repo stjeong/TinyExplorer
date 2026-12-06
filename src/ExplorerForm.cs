@@ -730,6 +730,14 @@ internal sealed class ExplorerForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        // Ctrl+L puts the cursor in the path box with the path selected, as in Windows Explorer.
+        if (keyData == (Keys.Control | Keys.L))
+        {
+            address.Focus();
+            address.SelectAll();
+            return true;
+        }
+
         // The menus are no longer on a menu bar, so their shortcuts are dispatched here.
         if (FindShortcut(appMenu, keyData) is { } shortcut)
         {
