@@ -39,6 +39,7 @@ internal sealed class ExplorerTab : TabPage
     private readonly ToolStripMenuItem mountImage = new("드라이브로 마운트");
     private readonly ToolStripMenuItem ejectDrive = new("Eject");
     private readonly ToolStripMenuItem compressTo = new("Compress to");
+    private readonly ToolStripMenuItem pinToStart = new("Pin to Start");
     private readonly ToolStripMenuItem extractAll = new("Extract All...");
     private bool archiving;
     private readonly ToolStripSeparator newFolderSeparator = new();
@@ -298,13 +299,26 @@ internal sealed class ExplorerTab : TabPage
         var tarFile = new ToolStripMenuItem("TAR File");
         tarFile.Click += (_, _) => CompressSelection(Archives.Kind.Tar);
         compressTo.DropDownItems.AddRange([zipFile, tarFile]);
+        pinToStart.Click += (_, _) =>
+        {
+            if (pinToStart.Tag is not (string path, string verb))
+                return;
+            try
+            {
+                ShellContextMenu.Invoke(path, verb, FindForm()?.Handle ?? Handle);
+            }
+            catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(FindForm(), ex.Message, pinToStart.Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
         extractAll.Click += (_, _) =>
         {
             if (extractAll.Tag is string archive)
                 ExtractArchive(archive);
         };
         folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, new ToolStripSeparator(), toggleFavorite,
-            openWith, mountImage, ejectDrive, compressTo, extractAll, copyAsPath, properties, newFolderSeparator, newFolder,
+            openWith, pinToStart, mountImage, ejectDrive, compressTo, extractAll, copyAsPath, properties, newFolderSeparator, newFolder,
             newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
         {
@@ -491,6 +505,13 @@ internal sealed class ExplorerTab : TabPage
                 : [clicked];
         compressTo.Tag = toCompress;
         compressTo.Available = toCompress.Length > 0;
+        // Pin to Start (or Unpin, once pinned) comes from the shell, which offers it for programs and shortcuts;
+        // its own label is shown.
+        var pin = file is null ? null : ShellContextMenu.FindVerb(file.FullName, "PinToStartScreen", "UnpinFromStartScreen");
+        pinToStart.Available = pin is not null;
+        pinToStart.Tag = pin is { } found ? (file!.FullName, found.Verb) : null;
+        if (pin is { } shown)
+            pinToStart.Text = shown.Label;
         extractAll.Tag = file?.FullName;
         extractAll.Available = file is not null && Archives.CanExtract(file.FullName);
         mountImage.Tag = file?.FullName;
@@ -690,6 +711,15 @@ internal sealed class ExplorerTab : TabPage
         entryImages = images;
     }
 
+    // Programs carry their own icon in their resources, so each .exe gets its own icon; other files share the
+    // icon of their file type.
+    private const string OwnIconKeyPrefix = "path:";
+
+    private static string IconKey(FileInfo file) =>
+        file.Extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+            ? OwnIconKeyPrefix + file.FullName
+            : "file" + file.Extension;
+
     private static void AddFileTypeIcons(ImageList images, IEnumerable<ListViewItem> items)
     {
         foreach (string key in items.Select(item => item.ImageKey).Distinct(StringComparer.OrdinalIgnoreCase))
@@ -697,7 +727,9 @@ internal sealed class ExplorerTab : TabPage
             if (images.Images.ContainsKey(key))
                 continue;
 
-            using Bitmap? icon = ShellIcons.LoadFileType(key, images.ImageSize.Width);
+            using Bitmap? icon = key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal)
+                ? ShellIcons.LoadFile(key[OwnIconKeyPrefix.Length..], images.ImageSize.Width)
+                : ShellIcons.LoadFileType(key, images.ImageSize.Width);
             AddPaddedIcon(images, key, icon);
         }
     }
@@ -779,7 +811,7 @@ internal sealed class ExplorerTab : TabPage
     {
         var row = new ListViewItem(
             [entry.Name, file is null ? "" : FormatFileSize(file.Length), entry.LastWriteTime.ToString("g")],
-            file is null ? FolderImageKey : "file" + file.Extension)
+            file is null ? FolderImageKey : IconKey(file))
         {
             Tag = entry,
             UseItemStyleForSubItems = false
@@ -1549,13 +1581,19 @@ internal sealed class ExplorerTab : TabPage
 
     private static string FormatFileSize(long bytes)
     {
+        // Binary units, as Windows Explorer counts them: 1 KB = 1,024 bytes; two decimals from KB up.
+        if (bytes < 1024)
+            return $"{bytes}{FileSizeUnits[0]}";
+
+        double value = bytes;
         int unit = 0;
-        while (bytes >= 1000 && unit < FileSizeUnits.Length - 1)
+        // Compare the rounded value, so 1,048,575 bytes reads 1.00MB rather than 1,024.00KB.
+        while (Math.Round(value, 2) >= 1024 && unit < FileSizeUnits.Length - 1)
         {
-            bytes /= 1000;
+            value /= 1024;
             unit++;
         }
-        return $"{bytes}{FileSizeUnits[unit]}";
+        return $"{value:N2}{FileSizeUnits[unit]}";
     }
 
     private static async Task ReadFolderBatchesAsync(string path, FileAttributes attributesToSkip,
