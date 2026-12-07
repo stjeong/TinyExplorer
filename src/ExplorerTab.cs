@@ -563,20 +563,36 @@ internal sealed class ExplorerTab : TabPage
             openWith.DropDownItems.Add(item);
         }
 
+        // Solution and project files usually open in Visual Studio only, but are often edited as plain text.
+        bool notepadListed = names.Contains("Notepad") || names.Contains("메모장");
+        if (!notepadListed && openWith.DropDownItems.Count > 0 && NotepadExtensions.Contains(file.Extension))
+        {
+            openWith.DropDownItems.Add(CreateNotepadItem("Notepad", file));
+            notepadListed = true;
+        }
+
         if (openWith.DropDownItems.Count == 0)
         {
             var chooser = new ToolStripMenuItem("Choose another app");
             chooser.Click += (_, _) => OpenWith(() => ShellOpenWith.ChooseApp(file.FullName, FindForm()?.Handle ?? Handle));
             openWith.DropDownItems.Add(chooser);
-            var notepad = new ToolStripMenuItem("메모장");
-            notepad.Click += (_, _) => OpenWith(() =>
-            {
-                var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"));
-                start.ArgumentList.Add(file.FullName);
-                using var process = Process.Start(start);
-            });
-            openWith.DropDownItems.Add(notepad);
+            if (!notepadListed)
+                openWith.DropDownItems.Add(CreateNotepadItem("메모장", file));
         }
+    }
+
+    private static readonly HashSet<string> NotepadExtensions = new([".sln", ".csproj"], StringComparer.OrdinalIgnoreCase);
+
+    private ToolStripMenuItem CreateNotepadItem(string text, FileInfo file)
+    {
+        var notepad = new ToolStripMenuItem(text);
+        notepad.Click += (_, _) => OpenWith(() =>
+        {
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"));
+            start.ArgumentList.Add(file.FullName);
+            using var process = Process.Start(start);
+        });
+        return notepad;
     }
 
     private void OpenWith(Action open)
