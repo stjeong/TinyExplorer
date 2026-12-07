@@ -404,6 +404,9 @@ internal sealed class ExplorerForm : Form
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AddClipboardFormatListener(nint window);
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern uint GetDpiForSystem();
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool RemoveClipboardFormatListener(nint window);
@@ -708,8 +711,13 @@ internal sealed class ExplorerForm : Form
 
     private void SetExplorerFont(int points)
     {
-        // Preserve the scale WinForms applied if the window has moved to another monitor.
-        float size = configuredFont is null ? points : Font.SizeInPoints * points / fontSize;
+        // WinForms draws point sizes at the process's system DPI and only rescales them on WM_DPICHANGED.
+        // A window created on a monitor at another DPI (a second monitor, or a scale changed after the app
+        // started, as a new window from Ctrl+N often is) gets no such message, so size the first font for
+        // the window's DPI here. Later calls preserve the scale WinForms applied since.
+        float size = configuredFont is null
+            ? points * (float)DeviceDpi / GetDpiForSystem()
+            : Font.SizeInPoints * points / fontSize;
         var font = new Font(Font.FontFamily, size, Font.Style, GraphicsUnit.Point);
         // Child controls can retain the previous ambient font during native layout.
         Font = font;

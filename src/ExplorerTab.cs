@@ -581,7 +581,7 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    private static readonly HashSet<string> NotepadExtensions = new([".sln", ".csproj"], StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> NotepadExtensions = new([".sln", ".csproj", ".vcxproj"], StringComparer.OrdinalIgnoreCase);
 
     private ToolStripMenuItem CreateNotepadItem(string text, FileInfo file)
     {
