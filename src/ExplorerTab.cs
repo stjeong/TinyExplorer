@@ -8,6 +8,9 @@ using Microsoft.Win32;
 
 namespace TinyExplorer;
 
+// How the file list shows a folder: rows with details, or large previews of the images.
+internal enum ListLayout { Details, Thumbnails }
+
 internal sealed class ExplorerTab : TabPage
 {
     private const string FolderImageKey = "folder";
@@ -47,6 +50,12 @@ internal sealed class ExplorerTab : TabPage
     private IReadOnlyList<ToolStripItem> borrowedItems = [];
     private readonly IReadOnlySet<string> favorites;
     private ImageList? entryImages;
+    // The large images of the thumbnail layout, for one folder: type icons, then previews as they load.
+    private ImageList? thumbnailImages;
+    private string? thumbnailFolder;
+    private readonly HashSet<string> loadedThumbnails = new(StringComparer.Ordinal);
+    private CancellationTokenSource? thumbnailLoad;
+    private readonly Dictionary<string, ListLayout> folderLayouts;
     private readonly ListView files = new()
     {
         Dock = DockStyle.Fill,
@@ -162,9 +171,11 @@ internal sealed class ExplorerTab : TabPage
         return true;
     }
 
-    internal ExplorerTab(bool hideHiddenItems, Dictionary<string, FolderSort> folderSorts, IReadOnlySet<string> favorites)
+    internal ExplorerTab(bool hideHiddenItems, Dictionary<string, FolderSort> folderSorts, IReadOnlySet<string> favorites,
+        Dictionary<string, ListLayout> folderLayouts)
     {
         this.folderSorts = folderSorts;
+        this.folderLayouts = folderLayouts;
         this.favorites = favorites;
         CutMarks.Changed += OnCutMarksChanged;
         Text = ThisPc;
@@ -675,6 +686,10 @@ internal sealed class ExplorerTab : TabPage
         tree.Indent = Px(20);
         ApplySplitter();
         ApplyEntryIcons();
+        if (ListLayout == ListLayout.Thumbnails)
+            ApplyLayout(ListLayout.Thumbnails);
+        else
+            ResetThumbnails();
         PositionEmptyFolderMessage();
         driveOverview.ApplyDpi(dpi);
         MenuLayout.ApplyDpi(folderMenu, explorerFont, dpi);
@@ -689,6 +704,7 @@ internal sealed class ExplorerTab : TabPage
         if (disposing)
         {
             CancelFolderLoad();
+            CancelThumbnails();
             CutMarks.Changed -= OnCutMarksChanged;
         }
         base.Dispose(disposing);
@@ -696,6 +712,7 @@ internal sealed class ExplorerTab : TabPage
         {
             folderMenu.Dispose();
             entryImages?.Dispose();
+            thumbnailImages?.Dispose();
         }
     }
 
@@ -743,10 +760,183 @@ internal sealed class ExplorerTab : TabPage
             if (images.Images.ContainsKey(key))
                 continue;
 
-            using Bitmap? icon = key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal)
-                ? ShellIcons.LoadFile(key[OwnIconKeyPrefix.Length..], images.ImageSize.Width)
-                : ShellIcons.LoadFileType(key, images.ImageSize.Width);
+            using Bitmap? icon = LoadKeyIcon(key, images.ImageSize.Width);
             AddPaddedIcon(images, key, icon);
+        }
+    }
+
+    // A preview's key names its file and its write time, so an edited image gets a new preview; elsewhere
+    // than the thumbnail list it stands for the file's type icon.
+    private const string ThumbnailKeyPrefix = "thumb:";
+
+    private static string ThumbnailKey(FileInfo file) =>
+        $"{ThumbnailKeyPrefix}{file.LastWriteTimeUtc.Ticks}|{file.FullName}";
+
+    private static string TypeKey(FileSystemInfo entry) => entry is FileInfo file ? IconKey(file) : FolderImageKey;
+
+    private static Bitmap? LoadKeyIcon(string key, int size)
+    {
+        if (key == FolderImageKey)
+            return ShellIcons.LoadFolder(size);
+        if (key.StartsWith(ThumbnailKeyPrefix, StringComparison.Ordinal))
+            key = "file" + Path.GetExtension(key);
+        return key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal)
+            ? ShellIcons.LoadFile(key[OwnIconKeyPrefix.Length..], size)
+            : ShellIcons.LoadFileType(key, size);
+    }
+
+    internal ListLayout ListLayout => files.View == View.LargeIcon ? ListLayout.Thumbnails : ListLayout.Details;
+
+    // The layout chosen for this folder stays with it; otherwise a folder holding only images shows previews.
+    internal void SetLayout(ListLayout layout)
+    {
+        if (!CanSearch || CurrentPath is not { } path)
+            return;
+        folderLayouts[Path.TrimEndingDirectorySeparator(path)] = layout;
+        ApplyLayout(layout);
+    }
+
+    private ListLayout? ChosenLayout(string path) =>
+        folderLayouts.TryGetValue(Path.TrimEndingDirectorySeparator(path), out ListLayout layout) ? layout : null;
+
+    private bool HoldsOnlyImages() =>
+        folderRows.Count > 0 && folderRows.All(row => row.Tag is FileInfo file && ShellThumbnails.IsImage(file));
+
+    private void ApplyLayout(ListLayout layout)
+    {
+        if (layout == ListLayout.Details)
+        {
+            CancelThumbnails();
+            files.View = View.Details;
+            ListViewSortHeader.Set(files, files.ListViewItemSorter is null ? null : entrySorter.Sort);
+            return;
+        }
+
+        EnsureThumbnailImages();
+        files.View = View.LargeIcon;
+        _ = LoadThumbnailsAsync();
+    }
+
+    // Extra large icons are 256 pixels at 100%. A WinForms image list holds at most 256 × 256 images.
+    private int ThumbnailSize => Math.Min(256, Px(256));
+
+    private void EnsureThumbnailImages()
+    {
+        int size = ThumbnailSize;
+        if (thumbnailImages is { } existing && existing.ImageSize.Width == size && thumbnailFolder == CurrentPath)
+            return;
+
+        ResetThumbnails();
+        var images = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(size, size) };
+        // Create the native list so it copies each temporary bitmap as it is added.
+        _ = images.Handle;
+        thumbnailImages = images;
+        thumbnailFolder = CurrentPath;
+        AddLargeIcons(folderRows);
+        files.LargeImageList = images;
+    }
+
+    // Drops the previews; rows that showed one go back to their type icon.
+    private void ResetThumbnails()
+    {
+        CancelThumbnails();
+        if (thumbnailImages is null)
+            return;
+
+        foreach (ListViewItem row in folderRows)
+        {
+            if (row.Tag is FileSystemInfo entry && row.ImageKey.StartsWith(ThumbnailKeyPrefix, StringComparison.Ordinal))
+                row.ImageKey = TypeKey(entry);
+        }
+        if (files.View == View.LargeIcon)
+            files.View = View.Details;
+        files.LargeImageList = null;
+        thumbnailImages.Dispose();
+        thumbnailImages = null;
+        thumbnailFolder = null;
+        loadedThumbnails.Clear();
+    }
+
+    private void AddLargeIcons(IEnumerable<ListViewItem> rows)
+    {
+        if (thumbnailImages is not { } images)
+            return;
+
+        int size = images.ImageSize.Width;
+        foreach (string key in rows.Select(row => row.ImageKey).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (images.Images.ContainsKey(key))
+                continue;
+
+            using Bitmap? icon = LoadKeyIcon(key, size);
+            using var bitmap = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                if (icon is not null)
+                    graphics.DrawImage(icon, new Rectangle(0, 0, size, size));
+                else
+                    graphics.DrawIcon(SystemIcons.Application, new Rectangle(0, 0, size, size));
+            }
+            images.Images.Add(key, bitmap);
+        }
+    }
+
+    private void CancelThumbnails()
+    {
+        CancellationTokenSource? previous = thumbnailLoad;
+        thumbnailLoad = null;
+        previous?.Cancel();
+    }
+
+    // Previews load one at a time off the UI thread, in the list's order, so the first rows fill in first.
+    private async Task LoadThumbnailsAsync()
+    {
+        CancelThumbnails();
+        if (thumbnailImages is not { } images)
+            return;
+
+        using var load = new CancellationTokenSource();
+        thumbnailLoad = load;
+        CancellationToken token = load.Token;
+        int size = images.ImageSize.Width;
+        var rows = files.Items.Cast<ListViewItem>().Concat(folderRows).Distinct().ToList();
+        try
+        {
+            foreach (ListViewItem row in rows)
+            {
+                if (row.Tag is not FileInfo file || !ShellThumbnails.IsImage(file))
+                    continue;
+
+                string key = ThumbnailKey(file);
+                if (!loadedThumbnails.Contains(key))
+                {
+                    string path = file.FullName;
+                    Bitmap? preview = await Task.Run(() => ShellThumbnails.Load(path, size), token);
+                    using (preview)
+                    {
+                        if (token.IsCancellationRequested || thumbnailImages != images)
+                            return;
+                        if (preview is null)
+                            continue;
+                        images.Images.Add(key, preview);
+                    }
+                    loadedThumbnails.Add(key);
+                }
+                // The details layout draws the type icon under the same key.
+                if (entryImages is { } small && !small.Images.ContainsKey(key))
+                {
+                    using Bitmap? icon = LoadKeyIcon(key, small.ImageSize.Width);
+                    AddPaddedIcon(small, key, icon);
+                }
+                row.ImageKey = key;
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            load.Cancel();
+            if (thumbnailLoad == load)
+                thumbnailLoad = null;
         }
     }
 
@@ -1524,8 +1714,16 @@ internal sealed class ExplorerTab : TabPage
         string title = Text;
         Text = $"{title} ⌛";
         bool keepingPreviousRows = refreshOnly;
+        CancelThumbnails();
         if (!keepingPreviousRows)
+        {
             BeginFileRows();
+            // A new folder starts in its chosen layout; with none chosen, in details until it is known to hold
+            // only images.
+            if (thumbnailFolder != path)
+                ResetThumbnails();
+            ApplyLayout(ChosenLayout(path) ?? ListLayout.Details);
+        }
         Status = "폴더를 읽는 중…";
         if (refreshOnly)
             FolderProgressChanged?.Invoke();
@@ -1554,6 +1752,10 @@ internal sealed class ExplorerTab : TabPage
                     if (entry is DirectoryInfo folder)
                         folders.Add(folder);
                     rows[index] = CreateRow(entry, file);
+                    // A refresh keeps the previews already loaded instead of flashing type icons.
+                    if (file is not null && loadedThumbnails.Count > 0 && ThumbnailKey(file) is var key &&
+                        loadedThumbnails.Contains(key))
+                        rows[index].ImageKey = key;
                 }
                 folderRows.AddRange(rows);
                 AddVisibleRows(rows);
@@ -1573,6 +1775,7 @@ internal sealed class ExplorerTab : TabPage
             entrySorter.Sort = sort;
             files.ListViewItemSorter = entrySorter;
             ListViewSortHeader.Set(files, sort);
+            ApplyLayout(ChosenLayout(path) ?? (HoldsOnlyImages() ? ListLayout.Thumbnails : ListLayout.Details));
             if (selectFirstAfterLoad && files.Focused)
             {
                 if (files.SelectedItems.Count == 0)
@@ -1755,6 +1958,7 @@ internal sealed class ExplorerTab : TabPage
             : rows).ToArray();
         ApplyEntryIcons();
         AddFileTypeIcons(entryImages!, items);
+        AddLargeIcons(items);
         files.BeginUpdate();
         try
         {

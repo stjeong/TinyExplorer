@@ -14,6 +14,9 @@ internal sealed class ExplorerForm : Form
     private readonly ExplorerTabs tabs = new();
     private readonly ContextMenuStrip favoritesMenu = new();
     private readonly ContextMenuStrip addressMenu = new();
+    private readonly ContextMenuStrip layoutMenu = new();
+    private readonly ToolStripMenuItem detailsLayout = new("Details");
+    private readonly ToolStripMenuItem thumbnailLayout = new("Extra Large Icons");
     private readonly HashSet<string> favorites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Icon windowIcon = new(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
     private readonly TextBox address = new()
@@ -65,6 +68,10 @@ internal sealed class ExplorerForm : Form
         Margin = Padding.Empty
     };
     private readonly Label addressLabel = new() { Text = "경로", AutoSize = true, Anchor = AnchorStyles.Left };
+    // "보기" with a chevron drawn in its right padding; a click opens the layout menu below it.
+    private readonly Label layoutLabel = new() { Text = "보기", AutoSize = true, Anchor = AnchorStyles.Left, Cursor = Cursors.Hand };
+    // The layout chosen for a folder, for this window's tabs while it is open.
+    private readonly Dictionary<string, ListLayout> folderLayouts = new(StringComparer.OrdinalIgnoreCase);
     private readonly TableLayoutPanel addressField;
     private readonly TableLayoutPanel filterField;
     private readonly TableLayoutPanel searchField;
@@ -165,6 +172,7 @@ internal sealed class ExplorerForm : Form
 
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
@@ -184,10 +192,11 @@ internal sealed class ExplorerForm : Form
                 ActiveTab?.RefreshCurrentView();
         };
         navigationBar.Controls.Add(navigationButtons, 0, 0);
-        navigationBar.Controls.Add(addressLabel, 1, 0);
-        navigationBar.Controls.Add(addressField, 2, 0);
-        navigationBar.Controls.Add(filterField, 3, 0);
-        navigationBar.Controls.Add(searchField, 4, 0);
+        navigationBar.Controls.Add(layoutLabel, 1, 0);
+        navigationBar.Controls.Add(addressLabel, 2, 0);
+        navigationBar.Controls.Add(addressField, 3, 0);
+        navigationBar.Controls.Add(filterField, 4, 0);
+        navigationBar.Controls.Add(searchField, 5, 0);
         fileFilter.TextChanged += (_, _) => UpdateSearchResults();
         fileSearch.TextChanged += (_, _) => UpdateSearchResults();
         // The toolbar's empty space moves the window, like the title bar above it.
@@ -241,6 +250,49 @@ internal sealed class ExplorerForm : Form
         addressLabel.MouseEnter += (_, _) => SetAddressLabelHover(true);
         addressLabel.MouseLeave += (_, _) => SetAddressLabelHover(false);
         addressMenu.Closed += (_, _) => SetAddressLabelHover(addressLabel.ClientRectangle.Contains(addressLabel.PointToClient(MousePosition)));
+
+        detailsLayout.Click += (_, _) => ActiveTab?.SetLayout(ListLayout.Details);
+        thumbnailLayout.Click += (_, _) => ActiveTab?.SetLayout(ListLayout.Thumbnails);
+        layoutMenu.Items.AddRange([detailsLayout, thumbnailLayout]);
+        layoutMenu.Opening += (_, _) =>
+        {
+            ListLayout? current = ActiveTab is { CanSearch: true } tab ? tab.ListLayout : null;
+            detailsLayout.Enabled = thumbnailLayout.Enabled = current is not null;
+            detailsLayout.Checked = current == ListLayout.Details;
+            thumbnailLayout.Checked = current == ListLayout.Thumbnails;
+        };
+        layoutLabel.MouseEnter += (_, _) => SetLayoutLabelHover(true);
+        layoutLabel.MouseLeave += (_, _) => SetLayoutLabelHover(false);
+        layoutLabel.MouseUp += (_, e) =>
+        {
+            if (e.Button is MouseButtons.Left or MouseButtons.Right)
+                layoutMenu.Show(layoutLabel, new Point(0, layoutLabel.Height));
+        };
+        layoutMenu.Closed += (_, _) => SetLayoutLabelHover(layoutLabel.ClientRectangle.Contains(layoutLabel.PointToClient(MousePosition)));
+        layoutLabel.Paint += (_, e) => DrawLayoutChevron(e.Graphics);
+    }
+
+    // A "v" in the label's right padding, in its text colour.
+    private void DrawLayoutChevron(Graphics graphics)
+    {
+        int width = ScalePixels(8, DeviceDpi);
+        int height = Math.Max(1, width / 2);
+        int right = layoutLabel.Width - layoutLabel.Padding.Right + ScalePixels(4, DeviceDpi);
+        int top = (layoutLabel.Height - height) / 2;
+        using var pen = new Pen(layoutLabel.ForeColor, Math.Max(1f, DeviceDpi / 96f));
+        System.Drawing.Drawing2D.SmoothingMode previous = graphics.SmoothingMode;
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        graphics.DrawLines(pen, [new Point(right, top), new Point(right + width / 2, top + height), new Point(right + width, top)]);
+        graphics.SmoothingMode = previous;
+    }
+
+    private void SetLayoutLabelHover(bool hover)
+    {
+        hover |= layoutMenu.Visible;
+        layoutLabel.BackColor = hover ? ExplorerColors.Selection : Color.Transparent;
+        layoutLabel.ForeColor = hover
+            ? SystemInformation.HighContrast ? ExplorerColors.SelectionText : ExplorerColors.Accent
+            : ExplorerColors.Text;
     }
 
     private static TableLayoutPanel CreateField(TextBox input)
@@ -671,6 +723,7 @@ internal sealed class ExplorerForm : Form
             folderSortCleanupTimer.Dispose();
             favoritesMenu.Dispose();
             addressMenu.Dispose();
+            layoutMenu.Dispose();
         }
         base.Dispose(disposing);
         if (disposing)
@@ -990,19 +1043,23 @@ internal sealed class ExplorerForm : Form
         status.Font = Font;
         MenuLayout.ApplyDpi(favoritesMenu, Font, dpi);
         MenuLayout.ApplyDpi(addressMenu, Font, dpi);
+        MenuLayout.ApplyDpi(layoutMenu, Font, dpi);
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
         // No padding of its own: the text boxes' 5px spacing is the toolbar's only vertical room.
         int toolbarVertical = 0;
         navigationBar.Padding = new Padding(horizontal, toolbarVertical, horizontal, toolbarVertical);
-        navigationBar.ColumnStyles[3].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
+        navigationBar.ColumnStyles[4].Width = ScalePixels(Math.Max(88, fontSize * 5), dpi);
         foreach (NavigationButton button in navigationButtons.Controls.OfType<NavigationButton>())
             button.ApplyDpi(dpi);
         navigationButtons.Margin = new Padding(0, 0, gap, 0);
         int labelPadding = ScalePixels(4, dpi);
         addressLabel.Padding = new Padding(labelPadding, ScalePixels(2, dpi), labelPadding, ScalePixels(2, dpi));
         addressLabel.Margin = new Padding(0, 0, Math.Max(0, gap - labelPadding), 0);
+        // The right padding holds the 8px chevron, 4px after the text.
+        layoutLabel.Padding = new Padding(labelPadding, ScalePixels(2, dpi), labelPadding + ScalePixels(12, dpi), ScalePixels(2, dpi));
+        layoutLabel.Margin = new Padding(0, 0, Math.Max(0, gap - labelPadding), 0);
         // 5px of toolbar shows above and below each text box.
         int fieldSpacing = ScalePixels(5, dpi);
         addressField.Margin = new Padding(0, fieldSpacing, horizontal, fieldSpacing);
@@ -1026,7 +1083,7 @@ internal sealed class ExplorerForm : Form
 
     private ExplorerTab AddTab(TreeState? state = null)
     {
-        var tab = new ExplorerTab(hideHiddenItems, folderSorts, favorites);
+        var tab = new ExplorerTab(hideHiddenItems, folderSorts, favorites, folderLayouts);
         tab.FolderChanged += (_, _) =>
         {
             if (tab == ActiveTab)
