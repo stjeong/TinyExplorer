@@ -1328,7 +1328,7 @@ internal sealed class ExplorerForm : Form
 
     // Call after activating the window: activation restores focus to the control focused before,
     // and a control inside another tab would switch the selection back to that tab.
-    internal void SelectFolderTab(ExplorerTab tab)
+    internal void SelectFolderTab(ExplorerTab tab, string? selectPath = null)
     {
         if (!tabs.TabPages.Contains(tab))
             return;
@@ -1336,16 +1336,18 @@ internal sealed class ExplorerForm : Form
         tabs.SelectedTab = tab;
         UpdateHeader();
         tab.FocusFileList();
+        if (selectPath is not null)
+            tab.SelectEntry(selectPath);
     }
 
     // Used by the --add:N command-line option: shows the folder in tab N, or in the last tab when there is none.
-    internal void ShowFolderInTab(int index, string path)
+    internal void ShowFolderInTab(int index, string path, string? selectPath = null)
     {
         path = Path.TrimEndingDirectorySeparator(path);
         ExplorerTab[] pages = tabs.Pages.ToArray();
         if (pages.Length == 0)
         {
-            OpenFolderInNewTab(path);
+            OpenFolderInNewTab(path, selectPath);
             return;
         }
         if (!Directory.Exists(path))
@@ -1361,10 +1363,12 @@ internal sealed class ExplorerForm : Form
         tab.FocusFileList();
         if (!shown)
             ShowFolderOpenError(path, "폴더 열기");
+        else if (selectPath is not null)
+            tab.SelectEntry(selectPath);
     }
 
     // Used by the --add command-line option when no window has a tab on the folder yet.
-    internal void OpenFolderInNewTab(string path)
+    internal void OpenFolderInNewTab(string path, string? selectPath = null)
     {
         path = Path.TrimEndingDirectorySeparator(path);
         if (!Directory.Exists(path))
@@ -1376,7 +1380,14 @@ internal sealed class ExplorerForm : Form
         ExplorerTab? previous = ActiveTab;
         ExplorerTab tab = AddTab(new TreeState(path, [path], DirectRoot: path));
         if (string.Equals(tab.CurrentPath?.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        {
+            if (selectPath is not null)
+            {
+                tab.FocusFileList();
+                tab.SelectEntry(selectPath);
+            }
             return;
+        }
 
         if (previous is not null)
             tabs.SelectedTab = previous;

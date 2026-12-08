@@ -16,6 +16,7 @@ internal static class Program
 
         // --add <folder>: open the folder in a tab, in the running instance when there is one.
         // --add:N <folder>: show the folder in tab N (from 0), or in the last tab when there is no tab N.
+        // A file in place of the folder opens its folder with the file selected.
         string? addPath = null;
         int? addTabIndex = null;
         if (args.Length >= 2 && ParseAddOption(args[0], out addTabIndex))
@@ -104,13 +105,15 @@ internal static class Program
                   저장된 창과 탭을 복원해 실행합니다.
                   이미 실행 중이면 그 창을 앞으로 가져옵니다.
 
-              TinyExplorer.exe --add <폴더_경로>
+              TinyExplorer.exe --add <폴더_또는_파일_경로>
                   폴더를 탭으로 엽니다. 실행 중인 TinyExplorer가 있으면 그 프로그램에서 열고,
                   없으면 새로 실행합니다. 이미 그 폴더를 연 탭이 있으면 그 탭으로 전환합니다.
+                  파일을 지정하면 그 파일이 있는 폴더를 열고 파일을 선택합니다.
                   상대 경로와 %변수%를 쓸 수 있습니다.
 
-              TinyExplorer.exe --add:N <폴더_경로>
+              TinyExplorer.exe --add:N <폴더_또는_파일_경로>
                   폴더를 N번 탭(첫 탭이 0번)에 보여 줍니다. N번 탭이 없으면 마지막 탭에 보여 줍니다.
+                  파일을 지정하면 그 파일이 있는 폴더를 보여 주고 파일을 선택합니다.
 
               TinyExplorer.exe --help
                   이 도움말을 출력합니다. -h, /? 도 같습니다.
@@ -119,6 +122,7 @@ internal static class Program
               TinyExplorer.exe --add "C:\temp"
               TinyExplorer.exe --add .
               TinyExplorer.exe --add:0 "C:\temp"
+              TinyExplorer.exe --add "C:\temp\readme.txt"
             """;
 
         // A GUI-subsystem program has no console of its own: write to the one it was started from,
@@ -308,10 +312,18 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         if (exiting || (activeWindow ?? windows.FirstOrDefault()) is not { } active)
             return;
 
+        // A file opens its folder, with the file selected.
+        string? selectPath = null;
+        if (File.Exists(path) && Path.GetDirectoryName(path) is { } folder)
+        {
+            selectPath = path;
+            path = folder;
+        }
+
         if (tabIndex is { } index)
         {
             ActivateWindow(active);
-            active.ShowFolderInTab(index, path);
+            active.ShowFolderInTab(index, path, selectPath);
             return;
         }
 
@@ -321,13 +333,13 @@ internal sealed class ExplorerWindowContext : ApplicationContext
             if (form.FindFolderTab(path) is { } tab)
             {
                 ActivateWindow(form);
-                form.SelectFolderTab(tab);
+                form.SelectFolderTab(tab, selectPath);
                 return;
             }
         }
 
         ActivateWindow(active);
-        active.OpenFolderInNewTab(path);
+        active.OpenFolderInNewTab(path, selectPath);
     }
 
     internal void ActivateWindow()

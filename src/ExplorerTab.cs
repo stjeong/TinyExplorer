@@ -1370,6 +1370,23 @@ internal sealed class ExplorerTab : TabPage
         ShowLocation(node, new FileSelection(selectPaths, selectPaths[0]), refreshOnly: true);
     }
 
+    // Selects and focuses an entry of the folder shown, once the folder has loaded.
+    internal void SelectEntry(string path)
+    {
+        if (!CanSearch)
+            return;
+
+        selectFirstAfterLoad = false;
+        if (folderLoad is not null)
+        {
+            // Reading again with the selection is how a load in progress carries one to its end.
+            RefreshFolder(path);
+            return;
+        }
+        files.SelectedIndices.Clear();
+        RestoreFileSelection(new FileSelection([path], path));
+    }
+
     internal void FocusFileList()
     {
         if (!CanSearch || !files.Focus())
@@ -2059,7 +2076,7 @@ internal sealed class ExplorerTab : TabPage
 
     private void RestoreFileSelection(FileSelection selection)
     {
-        var paths = new HashSet<string>(selection.Paths, StringComparer.Ordinal);
+        var paths = new HashSet<string>(selection.Paths, StringComparer.OrdinalIgnoreCase);
         ListViewItem? focus = null;
         foreach (var item in files.Items.OfType<ListViewItem>())
         {
@@ -2067,7 +2084,7 @@ internal sealed class ExplorerTab : TabPage
                 continue;
 
             item.Selected = true;
-            if (focus is null || string.Equals(entry.FullName, selection.FocusedPath, StringComparison.Ordinal))
+            if (focus is null || string.Equals(entry.FullName, selection.FocusedPath, StringComparison.OrdinalIgnoreCase))
                 focus = item;
         }
         if (focus is null)
