@@ -86,6 +86,8 @@ internal sealed class ExplorerForm : Form
     private Font? configuredFont;
     private int fontSize = DefaultFontSize;
     private bool hideHiddenItems = true;
+    // The file list's column order shared by this window's tabs; null keeps the default order.
+    private int[]? columnOrder;
     private bool changingFiles;
     private static bool updating;
     private readonly ExplorerWindowContext windows;
@@ -336,6 +338,7 @@ internal sealed class ExplorerForm : Form
         }
         lastFolderSortCleanup = session?.LastFolderSortCleanup;
         hideHiddenItems = session?.HideHiddenItems ?? true;
+        columnOrder = session?.ColumnOrder;
         int savedFontSize = session?.FontSize ?? DefaultFontSize;
         SetExplorerFont(savedFontSize is >= MinimumFontSize and <= MaximumFontSize ? savedFontSize : DefaultFontSize);
         ClientSize = new Size(ScalePixels(1000, DeviceDpi), ScalePixels(625, DeviceDpi));
@@ -696,7 +699,7 @@ internal sealed class ExplorerForm : Form
         var position = new WindowPosition(location.X, location.Y);
         return new ExplorerSession(states, tabs.SelectedIndex, fontSize, hideHiddenItems,
             new Dictionary<string, FolderSort>(folderSorts, StringComparer.OrdinalIgnoreCase),
-            lastFolderSortCleanup, position, [.. favorites]);
+            lastFolderSortCleanup, position, [.. favorites], ColumnOrder: columnOrder);
     }
 
     private void CleanFolderSorts()
@@ -1107,6 +1110,18 @@ internal sealed class ExplorerForm : Form
             RefreshContainingFolder(path, tab, path);
         };
         tab.FolderSortChanged += UpdateFolderSort;
+        if (columnOrder is not null)
+            tab.ApplyColumnOrder(columnOrder);
+        tab.ColumnOrderChanged += order =>
+        {
+            columnOrder = order;
+            foreach (ExplorerTab page in tabs.Pages)
+            {
+                if (page != tab)
+                    page.ApplyColumnOrder(order);
+            }
+            SaveSession();
+        };
         tabs.AddPage(tab);
         tabs.SelectedTab = tab;
         tab.ApplyDpi(DeviceDpi, fontSize, Font);

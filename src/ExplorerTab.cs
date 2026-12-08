@@ -65,6 +65,7 @@ internal sealed class ExplorerTab : TabPage
         LabelEdit = true,
         FullRowSelect = true,
         MultiSelect = true,
+        AllowColumnReorder = true,
         AccessibleName = "파일 목록"
     };
     private readonly Label emptyFolder = new()
@@ -100,6 +101,8 @@ internal sealed class ExplorerTab : TabPage
     internal event Action<string>? ToggleFavoriteRequested;
     internal event Action<FileSystemInfo, string>? EntryRenamed;
     internal event Action<string, FolderSort>? FolderSortChanged;
+    // The columns' display order after the user dragged a header: element i is where column i shows.
+    internal event Action<int[]>? ColumnOrderChanged;
     internal string? CurrentPath => tree.SelectedNode?.Tag as string;
     internal string Status { get; private set; } = "드라이브를 선택하세요.";
     internal bool CanSearch => tree.SelectedNode is { Tag: string } node && node != thisPcNode;
@@ -195,6 +198,12 @@ internal sealed class ExplorerTab : TabPage
         files.Columns.Add("크기", 100, HorizontalAlignment.Right);
         files.Columns.Add("수정한 날짜");
         files.ListViewItemSorter = entrySorter;
+        // ColumnReordered comes before the header applies the new order, so read it afterwards.
+        files.ColumnReordered += (_, _) => files.BeginInvoke(() =>
+        {
+            if (!files.IsDisposed)
+                ColumnOrderChanged?.Invoke(ColumnOrder);
+        });
         files.ColumnClick += (_, e) =>
         {
             if (CurrentPath is { } path && path != ThisPc)
@@ -318,7 +327,18 @@ internal sealed class ExplorerTab : TabPage
             {
                 ShellContextMenu.Invoke(path, verb, FindForm()?.Handle ?? Handle);
             }
-            catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
+            catch (UnauthorizedAccessException)
+            {
+                // Windows lets only its own Explorer menu pin to Start: the verb is refused in any other process,
+                // and also when run in Explorer through its automation objects. So the user pins it there.
+                string label = pinToStart.Text ?? "Pin to Start";
+                MessageBox.Show(FindForm(),
+                    "Windows는 탐색기 밖에서 시작 메뉴에 고정하거나 고정을 해제하는 것을 허용하지 않습니다.\n" +
+                    $"윈도우 탐색기에서 이 파일을 선택해 열겠습니다. 파일을 오른쪽 클릭해 \"{label}\"을 눌러 주세요.\n\n{path}",
+                    label, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                SelectInWindowsExplorer(path);
+            }
+            catch (Exception ex) when (ex is COMException or IOException)
             {
                 MessageBox.Show(FindForm(), ex.Message, pinToStart.Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -634,6 +654,25 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
+    // Opens a Windows Explorer window on the file's folder with the file selected.
+    private void SelectInWindowsExplorer(string path)
+    {
+        try
+        {
+            string windowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            var startInfo = new ProcessStartInfo(Path.Combine(windowsDirectory, "explorer.exe"))
+            {
+                Arguments = $"/select,\"{path}\""
+            };
+            using var process = Process.Start(startInfo);
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            Status = $"윈도우 탐색기로 열 수 없습니다. {ex.Message}";
+            FolderChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     internal static void StartTerminal(string path)
     {
         string alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -783,6 +822,20 @@ internal sealed class ExplorerTab : TabPage
         return key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal)
             ? ShellIcons.LoadFile(key[OwnIconKeyPrefix.Length..], size)
             : ShellIcons.LoadFileType(key, size);
+    }
+
+    internal int[] ColumnOrder => files.Columns.Cast<ColumnHeader>().Select(column => column.DisplayIndex).ToArray();
+
+    // Takes an order from ColumnOrder; one that is not an arrangement of this list's columns is ignored.
+    internal void ApplyColumnOrder(int[] order)
+    {
+        int count = files.Columns.Count;
+        if (order.Length != count || order.OrderBy(position => position).Where((position, index) => position != index).Any())
+            return;
+
+        // Setting one column's position shifts the others, so place the columns from the first position on.
+        for (int position = 0; position < count; position++)
+            files.Columns[Array.IndexOf(order, position)].DisplayIndex = position;
     }
 
     internal ListLayout ListLayout => files.View == View.LargeIcon ? ListLayout.Thumbnails : ListLayout.Details;
