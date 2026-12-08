@@ -1348,7 +1348,10 @@ internal sealed class ExplorerTab : TabPage
             ListViewItem? anchor = files.FocusedItem is { Selected: true } focused ? focused : files.SelectedItems[0];
             if (anchor?.Tag is FileSystemInfo entry)
             {
-                int rowsAbove = Math.Max(0, anchor.Index - (files.TopItem?.Index ?? anchor.Index));
+                // TopItem exists only in the details layout; the icon layout just scrolls the anchor into view.
+                int? rowsAbove = files.View == View.Details
+                    ? Math.Max(0, anchor.Index - (files.TopItem?.Index ?? anchor.Index))
+                    : null;
                 selection = new FileSelection(paths, entry.FullName, rowsAbove);
             }
         }
@@ -2071,7 +2074,7 @@ internal sealed class ExplorerTab : TabPage
             return;
 
         focus.Focused = true;
-        if (selection.RowsAbove is { } offset)
+        if (selection.RowsAbove is { } offset && files.View == View.Details)
             files.TopItem = files.Items[Math.Max(0, focus.Index - offset)];
         focus.EnsureVisible();
     }
