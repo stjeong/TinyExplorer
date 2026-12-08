@@ -181,6 +181,7 @@ internal sealed class ExplorerTab : TabPage
         this.folderLayouts = folderLayouts;
         this.favorites = favorites;
         CutMarks.Changed += OnCutMarksChanged;
+        StartMenuApp.Prefetch(UNote);
         Text = ThisPc;
         BackColor = ExplorerColors.Surface;
         split.BackColor = ExplorerColors.Border;
@@ -602,15 +603,26 @@ internal sealed class ExplorerTab : TabPage
             notepadListed = true;
         }
 
-        if (openWith.DropDownItems.Count == 0)
+        bool hadRecommended = openWith.DropDownItems.Count > 0;
+        // uNote, the text editor, is offered for every file once it is in the Start menu.
+        if (!names.Contains(UNote) && StartMenuApp.Find(UNote) is { } uNote)
+        {
+            var item = new ToolStripMenuItem(UNote);
+            item.Click += (_, _) => OpenWith(() => uNote.Open(file.FullName));
+            openWith.DropDownItems.Add(item);
+        }
+
+        if (!hadRecommended)
         {
             var chooser = new ToolStripMenuItem("Choose another app");
             chooser.Click += (_, _) => OpenWith(() => ShellOpenWith.ChooseApp(file.FullName, FindForm()?.Handle ?? Handle));
-            openWith.DropDownItems.Add(chooser);
+            openWith.DropDownItems.Insert(0, chooser);
             if (!notepadListed)
                 openWith.DropDownItems.Add(CreateNotepadItem("메모장", file));
         }
     }
+
+    private const string UNote = "uNote";
 
     private static readonly HashSet<string> NotepadExtensions = new([".sln", ".csproj", ".vcxproj"], StringComparer.OrdinalIgnoreCase);
 
