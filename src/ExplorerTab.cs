@@ -1165,6 +1165,18 @@ internal sealed class ExplorerTab : TabPage
         ShowLocation(node, selection, refreshOnly: true);
     }
 
+    // Reloads the list and selects the given entries instead of the current selection.
+    internal void RefreshCurrentView(string[] selectPaths)
+    {
+        if (tree.SelectedNode is not { } node || node == thisPcNode || selectPaths.Length == 0)
+        {
+            RefreshCurrentView();
+            return;
+        }
+
+        ShowLocation(node, new FileSelection(selectPaths, selectPaths[0]), refreshOnly: true);
+    }
+
     internal void FocusFileList()
     {
         if (!CanSearch || !files.Focus())

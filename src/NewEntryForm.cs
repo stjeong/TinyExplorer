@@ -6,8 +6,12 @@ internal sealed class NewEntryForm : Form
     private readonly Label nameLabel = new() { AutoSize = true };
     private readonly TextBox name = new() { Anchor = AnchorStyles.Left | AnchorStyles.Right };
     private readonly FlowLayoutPanel buttons = new() { AutoSize = true, Anchor = AnchorStyles.Right, WrapContents = false };
-    private readonly Button create = new() { Text = "만들기", AutoSize = true };
-    private readonly Button cancel = new() { Text = "취소", AutoSize = true, DialogResult = DialogResult.Cancel };
+    // GrowAndShrink, so the buttons can get smaller again when the DPI drops.
+    private readonly Button create = new() { Text = "만들기", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+    private readonly Button cancel = new()
+    {
+        Text = "취소", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, DialogResult = DialogResult.Cancel
+    };
     private readonly string parentPath;
     private readonly bool textDocument;
 
@@ -19,8 +23,8 @@ internal sealed class NewEntryForm : Form
         this.textDocument = textDocument;
         Text = textDocument ? "새 텍스트 문서" : "새 폴더";
         nameLabel.Text = name.AccessibleName = textDocument ? "파일 이름" : "폴더 이름";
+        // The name box inherits the font, so WinForms rescales it with the form's on a DPI change.
         Font = font;
-        name.Font = font;
         AutoScaleMode = AutoScaleMode.None;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -61,11 +65,13 @@ internal sealed class NewEntryForm : Form
         int gap = ExplorerForm.ScalePixels(8, dpi);
         layout.Padding = new Padding(2 * gap);
         nameLabel.Margin = new Padding(0, 0, 0, gap);
-        name.MinimumSize = new Size(ExplorerForm.ScalePixels(260, dpi), 0);
+        // Set the width each time: an anchored box keeps its stretched width, which would hold the form wide.
+        name.Width = ExplorerForm.ScalePixels(260, dpi);
         name.Margin = Padding.Empty;
         buttons.Margin = new Padding(0, 2 * gap, 0, 0);
         create.Margin = new Padding(0, 0, gap, 0);
         cancel.Margin = Padding.Empty;
+        create.MinimumSize = cancel.MinimumSize = new Size(ExplorerForm.ScalePixels(75, dpi), 0);
         layout.PerformLayout();
     }
 

@@ -5,17 +5,21 @@ namespace TinyExplorer;
 
 internal sealed class ActiveFolderWatcher : IDisposable
 {
+    // The view reloads only once the folder has been quiet this long. While changes keep coming (a long copy,
+    // a log being written) it waits, however long that takes; the user can still refresh by hand meanwhile.
     private static readonly TimeSpan QuietPeriod = TimeSpan.FromMilliseconds(500);
-    private static readonly TimeSpan MaximumDelay = TimeSpan.FromSeconds(3);
     private readonly Control owner;
     private readonly object gate = new();
     private readonly System.Threading.Timer timer;
     private FileSystemWatcher? watcher;
     private Action? refresh;
     private bool pending;
-    private long firstChange;
     private long lastChange;
     private long ignoreUntil;
+
+    // Raised on the owner's UI thread when changes start waiting for the folder to go quiet (true)
+    // and when that wait ends (false), so the window can show that the folder is still changing.
+    internal event Action<bool>? PendingChanged;
 
     // Drops the changes the app has just made and already shown, such as deleted rows it removed itself,
     // including the notices for them still on their way.
@@ -24,8 +28,28 @@ internal sealed class ActiveFolderWatcher : IDisposable
         lock (gate)
         {
             ignoreUntil = Stopwatch.GetTimestamp() + (long)(period.TotalSeconds * Stopwatch.Frequency);
-            pending = false;
+            SetPending(false);
             timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    // Called under the gate.
+    private void SetPending(bool value)
+    {
+        if (pending == value)
+            return;
+
+        pending = value;
+        if (PendingChanged is not { } handler || !owner.IsHandleCreated)
+            return;
+        try
+        {
+            // Posted rather than invoked: this runs under the gate, often on a watcher thread.
+            owner.BeginInvoke(() => handler(value));
+        }
+        catch (InvalidOperationException)
+        {
+            // The form's handle was destroyed in the meantime.
         }
     }
 
@@ -79,11 +103,7 @@ internal sealed class ActiveFolderWatcher : IDisposable
                 return;
 
             lastChange = Stopwatch.GetTimestamp();
-            if (!pending)
-            {
-                firstChange = lastChange;
-                pending = true;
-            }
+            SetPending(true);
             timer.Change(TimeUntilRefresh(lastChange), Timeout.InfiniteTimeSpan);
         }
     }
@@ -91,9 +111,7 @@ internal sealed class ActiveFolderWatcher : IDisposable
     private TimeSpan TimeUntilRefresh(long now)
     {
         TimeSpan quietRemaining = QuietPeriod - Stopwatch.GetElapsedTime(lastChange, now);
-        TimeSpan maximumRemaining = MaximumDelay - Stopwatch.GetElapsedTime(firstChange, now);
-        return TimeSpan.FromMilliseconds(Math.Max(0, Math.Ceiling(Math.Min(quietRemaining.TotalMilliseconds,
-            maximumRemaining.TotalMilliseconds))));
+        return TimeSpan.FromMilliseconds(Math.Max(0, Math.Ceiling(quietRemaining.TotalMilliseconds)));
     }
 
     private void Flush()
@@ -112,7 +130,7 @@ internal sealed class ActiveFolderWatcher : IDisposable
                 return;
             }
 
-            pending = false;
+            SetPending(false);
             source = watcher;
             callback = refresh;
         }
@@ -143,7 +161,7 @@ internal sealed class ActiveFolderWatcher : IDisposable
             previous = watcher;
             watcher = null;
             refresh = null;
-            pending = false;
+            SetPending(false);
         }
         previous?.Dispose();
     }

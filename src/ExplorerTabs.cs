@@ -23,6 +23,8 @@ internal sealed class ExplorerTabs : TabControl
     private int reservedRight;
     private int toolbarHeight;
     private int fontSize = ExplorerForm.DefaultFontSize;
+    private TabPage? changingPage;
+    private int changingDots;
 
     // The header row sits in the window's title bar: the window's caption buttons cover its right end, and the
     // window's top resize edge covers its first pixels.
@@ -55,6 +57,21 @@ internal sealed class ExplorerTabs : TabControl
             // Pages take their bounds from DisplayRectangle when the control resizes.
             base.OnResize(EventArgs.Empty);
         }
+    }
+
+    // Dots after a tab's title (".", "..", "...") that show its folder is still changing.
+    internal void SetChangingDots(TabPage? page, int dots)
+    {
+        if (changingPage == page && changingDots == dots)
+            return;
+
+        TabPage? previous = changingPage;
+        changingPage = dots > 0 ? page : null;
+        changingDots = dots;
+        if (previous is not null)
+            InvalidateTab(previous);
+        if (changingPage is not null && changingPage != previous)
+            InvalidateTab(changingPage);
     }
 
     internal int HeaderBottom => IsHandleCreated && TabCount > 0 ? GetTabRect(0).Bottom : ItemSize.Height;
@@ -275,7 +292,23 @@ internal sealed class ExplorerTabs : TabControl
             FormatFlags = StringFormatFlags.NoWrap
         };
         string title = string.IsNullOrEmpty(page.Text) ? "내 PC" : page.Text;
-        graphics.DrawString(title, Font, textBrush, textBounds, textFormat);
+        if (page == changingPage && changingDots > 0)
+        {
+            // Room for the longest run is kept while the folder changes, so the title does not shift as dots come
+            // and go, and the dots stay visible when the title is cut short.
+            using var measureFormat = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap };
+            int dotsWidth = (int)Math.Ceiling(graphics.MeasureString("...", Font, PointF.Empty, measureFormat).Width) + Px(2);
+            var titleBounds = textBounds with { Width = Math.Max(0, textBounds.Width - dotsWidth) };
+            graphics.DrawString(title, Font, textBrush, titleBounds, textFormat);
+            int titleWidth = Math.Min(titleBounds.Width,
+                (int)Math.Ceiling(graphics.MeasureString(title, Font, PointF.Empty, measureFormat).Width) + Px(2));
+            var dotsBounds = textBounds with { X = titleBounds.X + titleWidth, Width = dotsWidth };
+            graphics.DrawString(new string('.', changingDots), Font, textBrush, dotsBounds, textFormat);
+        }
+        else
+        {
+            graphics.DrawString(title, Font, textBrush, textBounds, textFormat);
+        }
         DrawButton(graphics, page, button, plus: false);
         DrawDropMarker(graphics, bounds, index);
     }

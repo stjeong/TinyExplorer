@@ -16,14 +16,17 @@ internal static class ShellFileOperation
         return item;
     }
 
-    internal static void Copy(string[] paths, string destinationPath, nint owner) =>
+    // Both return the paths of the items created directly in the destination, which can differ from the
+    // source names (a "- Copy" name, or one the user picked in a conflict).
+    internal static string[] Copy(string[] paths, string destinationPath, nint owner) =>
         Transfer(paths, destinationPath, owner, move: false);
 
-    internal static void Move(string[] paths, string destinationPath, nint owner) =>
+    internal static string[] Move(string[] paths, string destinationPath, nint owner) =>
         Transfer(paths, destinationPath, owner, move: true);
 
-    private static void Transfer(string[] paths, string destinationPath, nint owner, bool move)
+    private static string[] Transfer(string[] paths, string destinationPath, nint owner, bool move)
     {
+        var result = new TransferResult(destinationPath);
         var operation = CreateOperation();
         try
         {
@@ -37,9 +40,9 @@ internal static class ShellFileOperation
                     try
                     {
                         if (move)
-                            operation.MoveItem(item, destination, 0, 0);
+                            operation.MoveItem(item, destination, 0, result);
                         else
-                            operation.CopyItem(item, destination, 0, 0);
+                            operation.CopyItem(item, destination, 0, result);
                     }
                     finally { Marshal.ReleaseComObject(item); }
                 }
@@ -48,13 +51,68 @@ internal static class ShellFileOperation
             finally { Marshal.ReleaseComObject(destination); }
         }
         finally { Marshal.ReleaseComObject(operation); }
+        return [.. result.Created];
+    }
+
+    internal static string? GetFileSystemPath(IShellItem item)
+    {
+        const uint FileSystemPath = 0x80058000; // SIGDN_FILESYSPATH
+        try
+        {
+            item.GetDisplayName(FileSystemPath, out string path);
+            return path;
+        }
+        catch (COMException)
+        {
+            return null;
+        }
+    }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    private sealed class TransferResult(string destinationPath) : IFileOperationProgressSink
+    {
+        private readonly string destination = Path.TrimEndingDirectorySeparator(destinationPath);
+        internal List<string> Created { get; } = [];
+
+        private void Add(int result, IShellItem? created)
+        {
+            // Items inside a copied folder are reported too; keep only the top-level ones.
+            if (result >= 0 && created is not null && GetFileSystemPath(created) is { } path &&
+                string.Equals(Path.GetDirectoryName(path), destination, StringComparison.OrdinalIgnoreCase))
+                Created.Add(path);
+        }
+
+        public void PostCopyItem(uint flags, IShellItem item, IShellItem destination, nint name, int result, IShellItem? created) =>
+            Add(result, created);
+        public void PostMoveItem(uint flags, IShellItem item, IShellItem destination, nint name, int result, IShellItem? created) =>
+            Add(result, created);
+        public void StartOperations() { }
+        public void FinishOperations(int result) { }
+        public void PreRenameItem(uint flags, IShellItem item, nint name) { }
+        public void PostRenameItem(uint flags, IShellItem item, nint name, int result, IShellItem? created) { }
+        public void PreMoveItem(uint flags, IShellItem item, IShellItem destination, nint name) { }
+        public void PreCopyItem(uint flags, IShellItem item, IShellItem destination, nint name) { }
+        public void PreDeleteItem(uint flags, IShellItem item) { }
+        public void PostDeleteItem(uint flags, IShellItem item, int result, IShellItem? created) { }
+        public void PreNewItem(uint flags, IShellItem destination, nint name) { }
+        public void PostNewItem(uint flags, IShellItem destination, nint name, nint template, uint attributes, int result, IShellItem? created) { }
+        public void UpdateProgress(uint total, uint completed) { }
+        public void ResetTimer() { }
+        public void PauseTimer() { }
+        public void ResumeTimer() { }
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = false)]
     private static extern void SHCreateItemFromParsingName(string path, nint bindContext, in Guid iid, out IShellItem item);
 
     [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IShellItem;
+    internal interface IShellItem
+    {
+        // Unused members preserve the Windows COM vtable slots.
+        void BindToHandler();
+        void GetParent();
+        void GetDisplayName(uint form, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+    }
 
     [ComImport, Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     internal interface IFileOperation
@@ -71,9 +129,9 @@ internal static class ShellFileOperation
         void ApplyPropertiesToItems();
         void RenameItem();
         void RenameItems();
-        void MoveItem(IShellItem item, IShellItem destination, nint name, nint sink);
+        void MoveItem(IShellItem item, IShellItem destination, nint name, IFileOperationProgressSink? sink);
         void MoveItems();
-        void CopyItem(IShellItem item, IShellItem destination, nint name, nint sink);
+        void CopyItem(IShellItem item, IShellItem destination, nint name, IFileOperationProgressSink? sink);
         void CopyItems();
         void DeleteItem(IShellItem item, IFileOperationProgressSink sink);
         void DeleteItems();

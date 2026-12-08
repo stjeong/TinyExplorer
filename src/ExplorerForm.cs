@@ -86,6 +86,9 @@ internal sealed class ExplorerForm : Form
     private readonly bool restoreSession;
     private readonly string? startingPath;
     private readonly ActiveFolderWatcher folderWatcher;
+    // Cycles the dots after the watched tab's title while its folder keeps changing: 1, 2, 3, 2, 1, ...
+    private readonly System.Windows.Forms.Timer changingTimer = new() { Interval = 350 };
+    private int changingStep;
     private ExplorerTab? watchedTab;
     private string? watchedPath;
     private ExplorerTab? ActiveTab => tabs.SelectedTab as ExplorerTab;
@@ -98,6 +101,12 @@ internal sealed class ExplorerForm : Form
         this.restoreSession = restoreSession;
         this.startingPath = startingPath;
         folderWatcher = new ActiveFolderWatcher(this);
+        folderWatcher.PendingChanged += ShowFolderChanging;
+        changingTimer.Tick += (_, _) =>
+        {
+            changingStep = (changingStep + 1) % 4;
+            tabs.SetChangingDots(watchedTab, ChangingDots);
+        };
         Icon = windowIcon;
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
@@ -658,6 +667,7 @@ internal sealed class ExplorerForm : Form
         if (disposing)
         {
             folderWatcher.Dispose();
+            changingTimer.Dispose();
             folderSortCleanupTimer.Dispose();
             favoritesMenu.Dispose();
             addressMenu.Dispose();
@@ -841,9 +851,10 @@ internal sealed class ExplorerForm : Form
             if (sources.Length == 0)
                 return;
 
+            string[] created;
             if (move)
             {
-                ShellFileOperation.Move(sources, destination, Handle);
+                created = ShellFileOperation.Move(sources, destination, Handle);
                 // Like Explorer, cut items are pasted once: the clipboard no longer points at them.
                 if (sources.All(source => !File.Exists(source) && !Directory.Exists(source)))
                     Clipboard.Clear();
@@ -852,13 +863,19 @@ internal sealed class ExplorerForm : Form
             }
             else
             {
-                ShellFileOperation.Copy(sources, destination, Handle);
+                created = ShellFileOperation.Copy(sources, destination, Handle);
             }
 
+            // The pasted items become the selection, as in Windows Explorer.
             foreach (ExplorerTab tab in tabs.Pages)
             {
                 if (string.Equals(tab.CurrentPath, destination, StringComparison.OrdinalIgnoreCase))
-                    tab.RefreshCurrentView();
+                {
+                    if (created.Length > 0)
+                        tab.RefreshCurrentView(created);
+                    else
+                        tab.RefreshCurrentView();
+                }
             }
         }
         catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
@@ -1381,6 +1398,29 @@ internal sealed class ExplorerForm : Form
         forwardButton.Enabled = tab?.CanGoForward == true;
         upButton.Enabled = tab?.CanSearch == true;
         refreshButton.Enabled = tab is not null || DiskSpaceShortcut.Value is not null;
+    }
+
+    private int ChangingDots => changingStep == 3 ? 2 : changingStep + 1;
+
+    private void ShowFolderChanging(bool changing)
+    {
+        if (IsDisposed)
+            return;
+
+        if (changing && watchedTab is { } tab)
+        {
+            if (!changingTimer.Enabled)
+            {
+                changingStep = 0;
+                changingTimer.Start();
+            }
+            tabs.SetChangingDots(tab, ChangingDots);
+        }
+        else
+        {
+            changingTimer.Stop();
+            tabs.SetChangingDots(null, 0);
+        }
     }
 
     private void UpdateFolderWatch(ExplorerTab? tab)
