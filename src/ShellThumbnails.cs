@@ -7,6 +7,7 @@ namespace TinyExplorer;
 internal static class ShellThumbnails
 {
     private const int ThumbnailOnly = 0x8; // SIIGBF_THUMBNAILONLY: no type icon when there is no preview
+    private const int IconOnly = 0x4; // SIIGBF_ICONONLY
 
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -17,7 +18,12 @@ internal static class ShellThumbnails
     internal static bool IsImage(FileInfo file) => ImageExtensions.Contains(file.Extension);
 
     // A size × size bitmap with the preview centred in it, or null when the file has none.
-    internal static Bitmap? Load(string path, int size)
+    internal static Bitmap? Load(string path, int size) => Load(path, size, ThumbnailOnly);
+
+    // The icon of a shell item named by its parsing name, such as "shell:AppsFolder\<app ID>" for a packaged app.
+    internal static Bitmap? LoadIcon(string parsingName, int size) => Load(parsingName, size, IconOnly);
+
+    private static Bitmap? Load(string path, int size, int flags)
     {
         Guid id = typeof(IShellItemImageFactory).GUID;
         if (SHCreateItemFromParsingName(path, 0, in id, out IShellItemImageFactory? factory) < 0 || factory is null)
@@ -26,7 +32,7 @@ internal static class ShellThumbnails
         nint bitmap = 0;
         try
         {
-            if (factory.GetImage(new NativeSize { Width = size, Height = size }, ThumbnailOnly, out bitmap) < 0 ||
+            if (factory.GetImage(new NativeSize { Width = size, Height = size }, flags, out bitmap) < 0 ||
                 bitmap == 0)
                 return null;
 

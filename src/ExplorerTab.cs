@@ -622,7 +622,7 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    private const string UNote = "uNote";
+    private const string UNote = StartMenuApp.UNote;
 
     private static readonly HashSet<string> NotepadExtensions = new([".sln", ".csproj", ".vcxproj"], StringComparer.OrdinalIgnoreCase);
 

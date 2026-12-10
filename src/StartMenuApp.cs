@@ -8,6 +8,8 @@ namespace TinyExplorer;
 // installer setup), or a packaged app (MSIX), which has no file to start and is activated by its app ID.
 internal sealed class StartMenuApp
 {
+    internal const string UNote = "uNote";
+
     private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(30);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (StartMenuApp? App, DateTime Found)> Cache =
         new(StringComparer.OrdinalIgnoreCase);
@@ -36,6 +38,9 @@ internal sealed class StartMenuApp
 
     internal static void Prefetch(string name) => Find(name);
 
+    // Raised, on a background thread, with the name whose app was found, removed or changed since the last search.
+    internal static event Action<string>? Changed;
+
     private static void Refresh(string name)
     {
         if (!Refreshing.TryAdd(name, true))
@@ -46,7 +51,11 @@ internal sealed class StartMenuApp
         {
             try
             {
-                Cache[name] = (Lookup(name), DateTime.UtcNow);
+                StartMenuApp? found = Lookup(name);
+                bool changed = !Cache.TryGetValue(name, out var previous) || !SameApp(previous.App, found);
+                Cache[name] = (found, DateTime.UtcNow);
+                if (changed)
+                    Changed?.Invoke(name);
             }
             finally
             {
@@ -73,6 +82,28 @@ internal sealed class StartMenuApp
         }
     }
 
+    private static bool SameApp(StartMenuApp? first, StartMenuApp? second) =>
+        first is null || second is null
+            ? first is null && second is null
+            : string.Equals(first.program, second.program, StringComparison.OrdinalIgnoreCase) &&
+              string.Equals(first.appId, second.appId, StringComparison.OrdinalIgnoreCase);
+
+    // The app's icon, as the Start menu shows it.
+    internal Bitmap? LoadIcon(int size) => program is not null
+        ? ShellIcons.LoadFile(program, size)
+        : ShellThumbnails.LoadIcon(@"shell:AppsFolder\" + appId, size);
+
+    // Starts the app without a file.
+    internal void Start()
+    {
+        if (program is not null)
+        {
+            using var process = Process.Start(new ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program) ?? "" });
+            return;
+        }
+        Activate("");
+    }
+
     internal void Open(string file)
     {
         if (program is not null)
@@ -84,10 +115,15 @@ internal sealed class StartMenuApp
         }
 
         // A full-trust packaged app gets the arguments on its command line.
+        Activate($"\"{file}\"");
+    }
+
+    private void Activate(string arguments)
+    {
         var manager = (IApplicationActivationManager)new ApplicationActivationManager();
         try
         {
-            Marshal.ThrowExceptionForHR(manager.ActivateApplication(appId!, $"\"{file}\"", 0, out _));
+            Marshal.ThrowExceptionForHR(manager.ActivateApplication(appId!, arguments, 0, out _));
         }
         finally
         {

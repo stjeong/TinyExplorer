@@ -59,6 +59,9 @@ internal sealed class ExplorerForm : Form
     private readonly NavigationButton refreshButton = DiskSpaceShortcut.Value is { } diskSpace
         ? new(size => ShellIcons.LoadFile(diskSpace, size), "DiskSpace 실행")
         : new("\uE72C", "새로 고침 (F5)");
+    // uNote, when the Start menu has it, left of "보기"; hidden until the background search finds it.
+    private readonly NavigationButton uNoteButton = new(
+        size => StartMenuApp.Find(StartMenuApp.UNote)?.LoadIcon(size), "uNote 실행") { Visible = false };
     private readonly FlowLayoutPanel navigationButtons = new()
     {
         AutoSize = true,
@@ -182,7 +185,7 @@ internal sealed class ExplorerForm : Form
         addressField = CreateField(address);
         filterField = CreateField(fileFilter);
         searchField = CreateField(fileSearch);
-        navigationButtons.Controls.AddRange([backButton, forwardButton, upButton, refreshButton]);
+        navigationButtons.Controls.AddRange([backButton, forwardButton, upButton, refreshButton, uNoteButton]);
         backButton.Click += (_, _) => ActiveTab?.GoBack();
         forwardButton.Click += (_, _) => ActiveTab?.GoForward();
         upButton.Click += (_, _) => ActiveTab?.GoUp();
@@ -193,6 +196,11 @@ internal sealed class ExplorerForm : Form
             else
                 ActiveTab?.RefreshCurrentView();
         };
+        uNoteButton.Click += (_, _) => StartUNote();
+        StartMenuApp.Changed += OnStartMenuAppChanged;
+        HandleCreated += (_, _) => UpdateUNoteButton();
+        // Coming back to the window searches again (at most every 30 seconds), so installing or removing uNote shows.
+        Activated += (_, _) => StartMenuApp.Prefetch(StartMenuApp.UNote);
         navigationBar.Controls.Add(navigationButtons, 0, 0);
         navigationBar.Controls.Add(layoutLabel, 1, 0);
         navigationBar.Controls.Add(addressLabel, 2, 0);
@@ -526,6 +534,49 @@ internal sealed class ExplorerForm : Form
         }
     }
 
+    private void OnStartMenuAppChanged(string name)
+    {
+        if (!string.Equals(name, StartMenuApp.UNote, StringComparison.OrdinalIgnoreCase))
+            return;
+        try
+        {
+            if (IsHandleCreated && !IsDisposed)
+                BeginInvoke(UpdateUNoteButton);
+        }
+        catch (InvalidOperationException)
+        {
+            // The window closed while the search ran.
+        }
+    }
+
+    private void UpdateUNoteButton()
+    {
+        if (IsDisposed)
+            return;
+        bool found = StartMenuApp.Find(StartMenuApp.UNote) is not null;
+        if (found)
+            uNoteButton.ApplyDpi(DeviceDpi); // loads the icon of the app found
+        uNoteButton.Visible = found;
+    }
+
+    private void StartUNote()
+    {
+        if (StartMenuApp.Find(StartMenuApp.UNote) is not { } uNote)
+        {
+            UpdateUNoteButton();
+            return;
+        }
+        try
+        {
+            uNote.Start();
+        }
+        catch (Exception ex) when (ex is Win32Exception or COMException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"uNote를 실행할 수 없습니다.\n{ex.Message}", "uNote",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     private void MoveWindowFromToolbar(object? sender, MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left)
@@ -727,6 +778,7 @@ internal sealed class ExplorerForm : Form
             favoritesMenu.Dispose();
             addressMenu.Dispose();
             layoutMenu.Dispose();
+            StartMenuApp.Changed -= OnStartMenuAppChanged;
         }
         base.Dispose(disposing);
         if (disposing)
