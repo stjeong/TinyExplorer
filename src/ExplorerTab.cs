@@ -43,6 +43,7 @@ internal sealed class ExplorerTab : TabPage
     private readonly ToolStripMenuItem ejectDrive = new("Eject");
     private readonly ToolStripMenuItem compressTo = new("Compress to");
     private readonly ToolStripMenuItem pinToStart = new("Pin to Start");
+    private readonly ToolStripMenuItem gitSync = new("git sync");
     private readonly ToolStripMenuItem extractAll = new("Extract All...");
     private bool archiving;
     private readonly ToolStripSeparator newFolderSeparator = new();
@@ -104,7 +105,16 @@ internal sealed class ExplorerTab : TabPage
     // The columns' display order after the user dragged a header: element i is where column i shows.
     internal event Action<int[]>? ColumnOrderChanged;
     internal string? CurrentPath => tree.SelectedNode?.Tag as string;
-    internal string Status { get; private set; } = "드라이브를 선택하세요.";
+    private string status = "드라이브를 선택하세요.";
+    // The result of an action such as git sync, shown before the folder's own status until another folder is
+    // shown, so a reload (git pull changing the folder) does not wipe it.
+    private string? notice;
+    internal string Status
+    {
+        get => notice is null ? status : $"{notice}  |  {status}";
+        private set => status = value;
+    }
+    private readonly HashSet<string> syncingRepositories = new(StringComparer.OrdinalIgnoreCase);
     internal bool CanSearch => tree.SelectedNode is { Tag: string } node && node != thisPcNode;
     internal bool IsThisPc => tree.SelectedNode == thisPcNode;
     internal bool CanPaste => CanSearch && (files.Focused || tree.Focused);
@@ -273,6 +283,11 @@ internal sealed class ExplorerTab : TabPage
             if (folderMenu.Tag is string path)
                 OpenInTerminal(path);
         };
+        gitSync.Click += (_, _) =>
+        {
+            if (folderMenu.Tag is string path)
+                _ = SyncRepositoryAsync(path);
+        };
         toggleFavorite.Click += (_, _) =>
         {
             if (folderMenu.Tag is string path)
@@ -349,7 +364,7 @@ internal sealed class ExplorerTab : TabPage
             if (extractAll.Tag is string archive)
                 ExtractArchive(archive);
         };
-        folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, new ToolStripSeparator(), toggleFavorite,
+        folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, gitSync, new ToolStripSeparator(), toggleFavorite,
             openWith, pinToStart, mountImage, ejectDrive, compressTo, extractAll, copyAsPath, properties, newFolderSeparator, newFolder,
             newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
@@ -438,6 +453,7 @@ internal sealed class ExplorerTab : TabPage
             // Run after the drag finishes, so the drag source (often this same list) is not held by the transfer.
             BeginInvoke(() => TransferInto(folder.FullName, sources, copy));
         };
+        _ = new HangulTypeAhead(files);
         files.KeyDown += (_, e) =>
         {
             if (e.KeyData == (Keys.Control | Keys.A) && files.Focused)
@@ -529,6 +545,9 @@ internal sealed class ExplorerTab : TabPage
         }
         appSeparator.Available = path is not null && borrowedItems.Count > 0;
         openWith.Available = file is not null;
+        // Offered on a tree folder that is a git working tree's root.
+        gitSync.Available = !fromList && path is not null && GitSync.IsRepositoryRoot(path);
+        gitSync.Enabled = path is null || !syncingRepositories.Contains(Path.TrimEndingDirectorySeparator(path));
         // Compress takes the selected rows when the clicked row is one of them, else just the clicked row.
         string? clicked = fromList ? file?.FullName ?? path : null;
         string[] toCompress = clicked is null ? []
@@ -712,6 +731,34 @@ internal sealed class ExplorerTab : TabPage
             fallback.ArgumentList.Add($"$Host.UI.RawUI.WindowTitle = '{title.Replace("'", "''")}'");
             using var process = Process.Start(fallback);
         }
+    }
+
+    // Pulls and pushes off the UI thread; the outcome stays in the status bar.
+    private async Task SyncRepositoryAsync(string path)
+    {
+        string repository = Path.TrimEndingDirectorySeparator(path);
+        if (!syncingRepositories.Add(repository))
+            return;
+
+        string name = Path.GetFileName(repository) is { Length: > 0 } folderName ? folderName : repository;
+        ShowNotice($"git sync 중… {name}");
+        try
+        {
+            var (_, message) = await GitSync.RunAsync(repository);
+            ShowNotice($"{name}: {message}");
+        }
+        finally
+        {
+            syncingRepositories.Remove(repository);
+        }
+    }
+
+    private void ShowNotice(string text)
+    {
+        if (IsDisposed)
+            return;
+        notice = text;
+        FolderProgressChanged?.Invoke();
     }
 
     private void OpenInTerminal(string path)
@@ -1405,22 +1452,27 @@ internal sealed class ExplorerTab : TabPage
             return;
         }
 
-        FileSelection? selection = selectionAfterLoad;
-        if (selection is null && files.SelectedItems.Count > 0)
-        {
-            var paths = files.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag)
-                .OfType<FileSystemInfo>().Select(entry => entry.FullName).ToArray();
-            ListViewItem? anchor = files.FocusedItem is { Selected: true } focused ? focused : files.SelectedItems[0];
-            if (anchor?.Tag is FileSystemInfo entry)
-            {
-                // TopItem exists only in the details layout; the icon layout just scrolls the anchor into view.
-                int? rowsAbove = files.View == View.Details
-                    ? Math.Max(0, anchor.Index - (files.TopItem?.Index ?? anchor.Index))
-                    : null;
-                selection = new FileSelection(paths, entry.FullName, rowsAbove);
-            }
-        }
+        FileSelection? selection = selectionAfterLoad ?? CaptureFileSelection();
         ShowLocation(node, selection, refreshOnly: true);
+    }
+
+    // The list's selection, to select again once the folder is read anew; null when nothing is selected.
+    private FileSelection? CaptureFileSelection()
+    {
+        if (files.SelectedItems.Count == 0)
+            return null;
+
+        var paths = files.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag)
+            .OfType<FileSystemInfo>().Select(entry => entry.FullName).ToArray();
+        ListViewItem? anchor = files.FocusedItem is { Selected: true } focused ? focused : files.SelectedItems[0];
+        if (anchor?.Tag is not FileSystemInfo entry)
+            return null;
+
+        // TopItem exists only in the details layout; the icon layout just scrolls the anchor into view.
+        int? rowsAbove = files.View == View.Details
+            ? Math.Max(0, anchor.Index - (files.TopItem?.Index ?? anchor.Index))
+            : null;
+        return new FileSelection(paths, entry.FullName, rowsAbove, FromList: true);
     }
 
     // Reloads the list and selects the given entries instead of the current selection.
@@ -1759,7 +1811,10 @@ internal sealed class ExplorerTab : TabPage
         }
 
         if (!refreshOnly)
+        {
             selectFirstAfterLoad = false;
+            notice = null;
+        }
         CancelFolderLoad();
         bool showDrives = node == thisPcNode;
         string path = (string)node.Tag!;
@@ -1826,6 +1881,7 @@ internal sealed class ExplorerTab : TabPage
                 token.ThrowIfCancellationRequested();
                 if (keepingPreviousRows)
                 {
+                    TakeSelectionBeforeClearing(ref selection);
                     BeginFileRows();
                     keepingPreviousRows = false;
                 }
@@ -1852,7 +1908,10 @@ internal sealed class ExplorerTab : TabPage
 
             token.ThrowIfCancellationRequested();
             if (keepingPreviousRows)
+            {
+                TakeSelectionBeforeClearing(ref selection);
                 BeginFileRows();
+            }
             FolderSort sort = GetSort(path);
             ReplaceTreeChildren(node, folders);
             if (selection is { ExpandParent: true })
@@ -1866,7 +1925,8 @@ internal sealed class ExplorerTab : TabPage
                 if (files.SelectedItems.Count == 0)
                     SelectFirstFileRow();
             }
-            else if (selection is { } saved)
+            // A selection the user made in the rows read so far (typing a name, a click) wins over the saved one.
+            else if (selection is { } saved && files.SelectedItems.Count == 0)
                 RestoreFileSelection(saved);
             Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개";
             emptyFolder.Visible = folderRows.Count == 0;
@@ -2127,7 +2187,20 @@ internal sealed class ExplorerTab : TabPage
         EntryRenamed?.Invoke(entry, destination);
     }
 
-    private readonly record struct FileSelection(string[] Paths, string FocusedPath, int? RowsAbove = null, bool ExpandParent = false);
+    // FromList: taken from the list's own selection, which the user may still change while the folder is read.
+    private readonly record struct FileSelection(string[] Paths, string FocusedPath, int? RowsAbove = null,
+        bool ExpandParent = false, bool FromList = false);
+
+    // A reload keeps showing the previous rows until the first new ones arrive. The selection the user has
+    // there by then (they may have typed a name or clicked meanwhile) is the one to restore, not the one the
+    // reload started with; an explicit selection (a new or pasted entry) stays.
+    private void TakeSelectionBeforeClearing(ref FileSelection? selection)
+    {
+        if (selection is { FromList: false })
+            return;
+        selection = CaptureFileSelection() ?? selection;
+        selectionAfterLoad = selection;
+    }
 
     private void SelectFirstFileRow()
     {
