@@ -78,6 +78,8 @@ internal sealed class ExplorerTab : TabPage
     };
     private readonly EntrySorter entrySorter = new();
     private readonly List<ListViewItem> folderRows = [];
+    // The folder whose entries folderRows holds (all of them, or the start of a read that stopped).
+    private string? rowsPath;
     private CancellationTokenSource? folderLoad;
     private FileSelection? selectionAfterLoad;
     private bool selectFirstAfterLoad;
@@ -1853,11 +1855,17 @@ internal sealed class ExplorerTab : TabPage
         string path = (string)node.Tag!;
         string title = Text;
         Text = $"{title} ⌛";
-        bool keepingPreviousRows = refreshOnly;
+        // Reading the folder shown again updates its rows in place: only what changed is removed, added or
+        // rewritten, so the list does not flash, scroll or lose its selection. Rows of a load that did not
+        // finish for another folder are replaced instead.
+        bool merging = refreshOnly && rowsPath == path;
+        bool keepingPreviousRows = refreshOnly && !merging;
+        var entries = new List<FileSystemInfo>();
         CancelThumbnails();
-        if (!keepingPreviousRows)
+        if (!refreshOnly)
         {
             BeginFileRows();
+            rowsPath = path;
             // A new folder starts in its chosen layout; with none chosen, in details until it is known to hold
             // only images.
             if (thumbnailFolder != path)
@@ -1879,25 +1887,24 @@ internal sealed class ExplorerTab : TabPage
             await foreach (var batch in channel.Reader.ReadAllAsync(token))
             {
                 token.ThrowIfCancellationRequested();
+                folders.AddRange(batch.OfType<DirectoryInfo>());
+                if (merging)
+                {
+                    entries.AddRange(batch);
+                    Status = $"폴더를 읽는 중… {entries.Count:N0}개";
+                    FolderProgressChanged?.Invoke();
+                    await Task.Delay(1, token);
+                    continue;
+                }
+
                 if (keepingPreviousRows)
                 {
                     TakeSelectionBeforeClearing(ref selection);
                     BeginFileRows();
+                    rowsPath = path;
                     keepingPreviousRows = false;
                 }
-                var rows = new ListViewItem[batch.Length];
-                for (int index = 0; index < batch.Length; index++)
-                {
-                    FileSystemInfo entry = batch[index];
-                    FileInfo? file = entry as FileInfo;
-                    if (entry is DirectoryInfo folder)
-                        folders.Add(folder);
-                    rows[index] = CreateRow(entry, file);
-                    // A refresh keeps the previews already loaded instead of flashing type icons.
-                    if (file is not null && loadedThumbnails.Count > 0 && ThumbnailKey(file) is var key &&
-                        loadedThumbnails.Contains(key))
-                        rows[index].ImageKey = key;
-                }
+                var rows = batch.Select(CreateListedRow).ToArray();
                 folderRows.AddRange(rows);
                 AddVisibleRows(rows);
                 Status = $"폴더를 읽는 중… {folderRows.Count:N0}개";
@@ -1907,10 +1914,13 @@ internal sealed class ExplorerTab : TabPage
             }
 
             token.ThrowIfCancellationRequested();
-            if (keepingPreviousRows)
+            if (merging)
+                MergeFileRows(entries);
+            else if (keepingPreviousRows)
             {
                 TakeSelectionBeforeClearing(ref selection);
                 BeginFileRows();
+                rowsPath = path;
             }
             FolderSort sort = GetSort(path);
             ReplaceTreeChildren(node, folders);
@@ -1925,9 +1935,15 @@ internal sealed class ExplorerTab : TabPage
                 if (files.SelectedItems.Count == 0)
                     SelectFirstFileRow();
             }
-            // A selection the user made in the rows read so far (typing a name, a click) wins over the saved one.
-            else if (selection is { } saved && files.SelectedItems.Count == 0)
+            // Rows updated in place keep their selection, unless an entry was named to select (a new or pasted
+            // one). Otherwise a selection the user made in the rows read so far (typing a name, a click) wins
+            // over the saved one.
+            else if (selection is { } saved && (merging ? !saved.FromList : files.SelectedItems.Count == 0))
+            {
+                if (merging)
+                    files.SelectedIndices.Clear();
                 RestoreFileSelection(saved);
+            }
             Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개";
             emptyFolder.Visible = folderRows.Count == 0;
             PositionEmptyFolderMessage();
@@ -2054,8 +2070,100 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
+    // A row as the list shows it; a refresh keeps the previews already loaded instead of flashing type icons.
+    private ListViewItem CreateListedRow(FileSystemInfo entry)
+    {
+        FileInfo? file = entry as FileInfo;
+        ListViewItem row = CreateRow(entry, file);
+        if (file is not null && loadedThumbnails.Count > 0 && ThumbnailKey(file) is var key && loadedThumbnails.Contains(key))
+            row.ImageKey = key;
+        return row;
+    }
+
+    // Brings the rows in line with the folder as just read: rows of entries gone are removed, new entries are
+    // added, and a row whose entry changed (size, date, attributes, the case of its name) is rewritten in place.
+    private void MergeFileRows(List<FileSystemInfo> entries)
+    {
+        var rowsByPath = new Dictionary<string, ListViewItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (ListViewItem row in folderRows)
+        {
+            if (row.Tag is FileSystemInfo entry)
+                rowsByPath.TryAdd(entry.FullName, row);
+        }
+
+        var kept = new HashSet<ListViewItem>();
+        var added = new List<ListViewItem>();
+        var changed = new List<ListViewItem>();
+        foreach (FileSystemInfo entry in entries)
+        {
+            // A file replaced by a folder of the same name (or the reverse) is a new row.
+            if (rowsByPath.TryGetValue(entry.FullName, out ListViewItem? row) && row.Tag?.GetType() == entry.GetType() &&
+                kept.Add(row))
+            {
+                if (UpdateRow(row, entry))
+                    changed.Add(row);
+            }
+            else
+            {
+                added.Add(CreateListedRow(entry));
+            }
+        }
+
+        var removed = folderRows.Where(row => !kept.Contains(row)).ToList();
+        if (removed.Count == 0 && added.Count == 0 && changed.Count == 0)
+            return;
+
+        files.BeginUpdate();
+        try
+        {
+            foreach (ListViewItem row in removed)
+            {
+                if (row.ListView == files)
+                    row.Remove();
+            }
+            folderRows.RemoveAll(row => !kept.Contains(row));
+            if (changed.Count > 0)
+            {
+                // A changed image's preview is out of date; its type icon shows until the new one loads.
+                if (entryImages is { } small)
+                    AddFileTypeIcons(small, changed);
+                AddLargeIcons(changed);
+            }
+            folderRows.AddRange(added);
+            AddVisibleRows(added);
+            // A new row, or a new size or date, can change where a row belongs in the sorted order.
+            if (files.ListViewItemSorter is not null && (added.Count > 0 || changed.Count > 0))
+                files.Sort();
+        }
+        finally
+        {
+            files.EndUpdate();
+        }
+    }
+
+    // Takes the entry as just read; true when the row had to change to show it.
+    private bool UpdateRow(ListViewItem row, FileSystemInfo entry)
+    {
+        var previous = (FileSystemInfo)row.Tag!;
+        FileInfo? file = entry as FileInfo;
+        row.Tag = entry;
+        if (previous.Name == entry.Name && previous.LastWriteTimeUtc == entry.LastWriteTimeUtc &&
+            previous.Attributes == entry.Attributes && (file is null || ((FileInfo)previous).Length == file.Length))
+            return false;
+
+        row.Text = entry.Name;
+        row.SubItems[1].Text = file is null ? "" : FormatFileSize(file.Length);
+        row.SubItems[2].Text = entry.LastWriteTime.ToString("g");
+        // Color.Empty goes back to the list's own text colour.
+        row.ForeColor = IsEncrypted(entry) ? ExplorerColors.EncryptedText : Color.Empty;
+        if (file is not null && row.ImageKey.StartsWith(ThumbnailKeyPrefix, StringComparison.Ordinal))
+            row.ImageKey = loadedThumbnails.Contains(ThumbnailKey(file)) ? ThumbnailKey(file) : IconKey(file);
+        return true;
+    }
+
     private void ClearFileRows()
     {
+        rowsPath = null;
         folderRows.Clear();
         files.Items.Clear();
         emptyFolder.Hide();

@@ -59,8 +59,10 @@ internal readonly record struct StartupInputMode(bool IsOpen, uint Conversion)
         {
             if (ImmGetOpenStatus(context) != IsOpen)
                 ImmSetOpenStatus(context, IsOpen);
-            if (ImmGetConversionStatus(context, out uint conversion, out uint sentence) && conversion != Conversion)
-                ImmSetConversionStatus(context, Conversion, sentence);
+            // The other program's mode, but always half-width (see HalfWidthInput).
+            uint wanted = Conversion & ~HalfWidthInput.FullShape;
+            if (ImmGetConversionStatus(context, out uint conversion, out uint sentence) && conversion != wanted)
+                ImmSetConversionStatus(context, wanted, sentence);
         }
         finally
         {

@@ -38,6 +38,8 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         StartupInputMode? inputMode = StartupInputMode.Capture();
+        // Before any window shows, so the first control focused is already switched to half-width.
+        using var halfWidthInput = new HalfWidthInput();
         using var windows = new ExplorerWindowContext();
         windows.RestoreWindows(inputMode);
         if (addPath is not null)
