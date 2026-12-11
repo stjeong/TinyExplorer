@@ -243,7 +243,7 @@ internal sealed class ExplorerForm : Form
         tabs.FavoritesRequested += ShowFavoritesMenu;
         tabs.PageContextMenuRequested += ShowTabContextMenu;
         tabs.PageOrderChanged += SaveSession;
-        var openAddressInTerminal = new ToolStripMenuItem("터미널에서 열기");
+        var openAddressInTerminal = new IconMenuItem("터미널에서 열기", MenuIcons.Terminal);
         openAddressInTerminal.Click += (_, _) => OpenAddressInTerminal();
         var deleteAddressFolder = new ToolStripMenuItem("삭제");
         deleteAddressFolder.Click += (_, _) =>
@@ -1271,8 +1271,19 @@ internal sealed class ExplorerForm : Form
         favoritesMenu.Show(tabs, location);
     }
 
+    // Ctrl+click shows the favorite in the current tab instead of a new one.
     private void OpenFavorite(string path)
     {
+        if ((ModifierKeys & Keys.Control) != 0 && ActiveTab is { } tab)
+        {
+            bool shown = Directory.Exists(path) && tab.NavigateTo(path);
+            UpdateHeader();
+            tab.FocusFileList();
+            if (!shown)
+                ShowFolderOpenError(path, "즐겨 찾기");
+            return;
+        }
+
         if (!TryOpenFolderTab(path))
             ShowFolderOpenError(path, "즐겨 찾기");
     }

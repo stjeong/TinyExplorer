@@ -33,7 +33,7 @@ internal sealed class ExplorerTab : TabPage
     private TreeNode? directRoot;
     private readonly DriveOverview driveOverview = new() { Visible = false };
     private readonly ContextMenuStrip folderMenu = new();
-    private readonly ToolStripMenuItem toggleFavorite = new();
+    private readonly IconMenuItem toggleFavorite = new("", MenuIcons.Star);
     private readonly ToolStripMenuItem newFolder = new("새 폴더");
     private readonly ToolStripMenuItem newTextDocument = new("새 텍스트 문서");
     private readonly ToolStripMenuItem openWith = new("Open with");
@@ -279,7 +279,7 @@ internal sealed class ExplorerTab : TabPage
             if (folderMenu.Tag is string path)
                 OpenInWindowsExplorer(path);
         };
-        var openInTerminal = new ToolStripMenuItem("터미널에서 열기");
+        var openInTerminal = new IconMenuItem("터미널에서 열기", MenuIcons.Terminal);
         openInTerminal.Click += (_, _) =>
         {
             if (folderMenu.Tag is string path)

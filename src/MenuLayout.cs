@@ -16,6 +16,8 @@ internal static class MenuLayout
 
             foreach (ToolStripItem item in strip.Items)
             {
+                if (item is IconMenuItem icon)
+                    icon.LoadIcon(iconSize);
                 if (item is ToolStripDropDownItem { HasDropDownItems: true } parent)
                     ApplyDpi(parent.DropDown, font, dpi);
             }
