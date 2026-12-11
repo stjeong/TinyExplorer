@@ -43,7 +43,9 @@ internal sealed class ExplorerTab : TabPage
     private readonly ToolStripMenuItem ejectDrive = new("Eject");
     private readonly ToolStripMenuItem compressTo = new("Compress to");
     private readonly ToolStripMenuItem pinToStart = new("Pin to Start");
-    private readonly ToolStripMenuItem gitSync = new("git sync");
+    private readonly ToolStripMenuItem gitMenu = new("git");
+    private readonly ToolStripMenuItem gitSync = new("sync");
+    private readonly ToolStripMenuItem gitCommit = new("commit");
     private readonly ToolStripMenuItem extractAll = new("Extract All...");
     private bool archiving;
     private readonly ToolStripSeparator newFolderSeparator = new();
@@ -116,7 +118,7 @@ internal sealed class ExplorerTab : TabPage
         get => notice is null ? status : $"{notice}  |  {status}";
         private set => status = value;
     }
-    private readonly HashSet<string> syncingRepositories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> busyRepositories = new(StringComparer.OrdinalIgnoreCase);
     internal bool CanSearch => tree.SelectedNode is { Tag: string } node && node != thisPcNode;
     internal bool IsThisPc => tree.SelectedNode == thisPcNode;
     internal bool CanPaste => CanSearch && (files.Focused || tree.Focused);
@@ -293,6 +295,12 @@ internal sealed class ExplorerTab : TabPage
             if (folderMenu.Tag is string path)
                 _ = SyncRepositoryAsync(path);
         };
+        gitCommit.Click += (_, _) =>
+        {
+            if (folderMenu.Tag is string path)
+                _ = CommitRepositoryAsync(path);
+        };
+        gitMenu.DropDownItems.AddRange([gitSync, gitCommit]);
         toggleFavorite.Click += (_, _) =>
         {
             if (folderMenu.Tag is string path)
@@ -369,7 +377,7 @@ internal sealed class ExplorerTab : TabPage
             if (extractAll.Tag is string archive)
                 ExtractArchive(archive);
         };
-        folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, gitSync, new ToolStripSeparator(), toggleFavorite,
+        folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, gitMenu, new ToolStripSeparator(), toggleFavorite,
             openWith, pinToStart, mountImage, ejectDrive, compressTo, extractAll, copyAsPath, properties, newFolderSeparator, newFolder,
             newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
@@ -553,8 +561,8 @@ internal sealed class ExplorerTab : TabPage
         appSeparator.Available = path is not null && borrowedItems.Count > 0;
         openWith.Available = file is not null;
         // Offered on a tree folder that is a git working tree's root.
-        gitSync.Available = !fromList && path is not null && GitSync.IsRepositoryRoot(path);
-        gitSync.Enabled = path is null || !syncingRepositories.Contains(Path.TrimEndingDirectorySeparator(path));
+        gitMenu.Available = !fromList && path is not null && GitSync.IsRepositoryRoot(path);
+        gitMenu.Enabled = path is null || !busyRepositories.Contains(Path.TrimEndingDirectorySeparator(path));
         // Compress takes the selected rows when the clicked row is one of them, else just the clicked row.
         string? clicked = fromList ? file?.FullName ?? path : null;
         string[] toCompress = clicked is null ? []
@@ -744,7 +752,7 @@ internal sealed class ExplorerTab : TabPage
     private async Task SyncRepositoryAsync(string path)
     {
         string repository = Path.TrimEndingDirectorySeparator(path);
-        if (!syncingRepositories.Add(repository))
+        if (!busyRepositories.Add(repository))
             return;
 
         string name = Path.GetFileName(repository) is { Length: > 0 } folderName ? folderName : repository;
@@ -756,7 +764,49 @@ internal sealed class ExplorerTab : TabPage
         }
         finally
         {
-            syncingRepositories.Remove(repository);
+            busyRepositories.Remove(repository);
+        }
+    }
+
+    // Lists the changes, asks for a message, then stages everything and commits it off the UI thread.
+    private async Task CommitRepositoryAsync(string path)
+    {
+        string repository = Path.TrimEndingDirectorySeparator(path);
+        if (!busyRepositories.Add(repository))
+            return;
+
+        string name = Path.GetFileName(repository) is { Length: > 0 } folderName ? folderName : repository;
+        try
+        {
+            var (changes, error) = await GitSync.StatusAsync(repository);
+            if (changes is null)
+            {
+                ShowNotice($"{name}: {error}");
+                return;
+            }
+            if (changes.Length == 0)
+            {
+                ShowNotice($"{name}: 커밋할 변경 사항이 없습니다.");
+                return;
+            }
+            if (IsDisposed)
+                return;
+
+            string message;
+            using (var dialog = new GitCommitForm(name, changes, files.Font))
+            {
+                if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+                    return;
+                message = dialog.CommitMessage;
+            }
+
+            ShowNotice($"git commit 중… {name}");
+            var (_, result) = await GitSync.CommitAsync(repository, message);
+            ShowNotice($"{name}: {result}");
+        }
+        finally
+        {
+            busyRepositories.Remove(repository);
         }
     }
 

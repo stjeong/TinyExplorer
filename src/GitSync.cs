@@ -37,10 +37,38 @@ internal static class GitSync
         return (true, parts.Count > 0 ? $"git sync 완료: {string.Join(", ", parts)}" : "git sync 완료: 이미 최신 상태");
     }
 
-    // Null when the step succeeded, else why it failed.
-    private static async Task<string?> RunStepAsync(string folder, string command)
+    // The working tree's changes as "XY path" lines, or why git could not list them.
+    internal static async Task<(string[]? Changes, string? Error)> StatusAsync(string folder)
     {
-        var (exitCode, output, error) = await RunGitAsync(folder, command);
+        // quotePath off: non-ASCII names as they are, not as octal escapes.
+        var (exitCode, output, error) = await RunGitAsync(folder, "-c", "core.quotePath=false", "status", "--porcelain");
+        if (exitCode != 0)
+            return (null, $"git status 실패: {FirstNonEmpty(ErrorLine(error), LastLine(error), $"종료 코드 {exitCode}")}");
+        return (output.Split('\n').Select(line => Unquote(line.TrimEnd('\r'))).Where(line => line.Length > 0).ToArray(), null);
+    }
+
+    // git quotes a name with spaces ("XY \"a b.txt\""); show it as typed when nothing in it is escaped.
+    private static string Unquote(string line) =>
+        line.Length > 4 && line[3] == '"' && line[^1] == '"' && !line.Contains('\\')
+            ? line[..3] + line[4..^1] : line;
+
+    // Stages every change (git add -A) and commits it with the message.
+    internal static async Task<(bool Succeeded, string Message)> CommitAsync(string folder, string message)
+    {
+        if (await RunStepAsync(folder, "add", "-A") is { } addFailure)
+            return (false, addFailure);
+        if (await RunStepAsync(folder, "commit", "-m", message) is { } commitFailure)
+            return (false, commitFailure);
+
+        var (exitCode, output, _) = await RunGitAsync(folder, "log", "-1", "--format=%h %s");
+        return (true, exitCode == 0 && LastLine(output) is { Length: > 0 } summary
+            ? $"git commit 완료: {summary}" : "git commit 완료");
+    }
+
+    // Null when the step succeeded, else why it failed.
+    private static async Task<string?> RunStepAsync(string folder, string command, params string[] arguments)
+    {
+        var (exitCode, output, error) = await RunGitAsync(folder, [command, .. arguments]);
         if (exitCode == 0)
             return null;
         // "fatal:"/"error:" (a rejected push), else a merge's conflict summary on standard output, else the first
