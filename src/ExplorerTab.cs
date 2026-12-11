@@ -175,7 +175,10 @@ internal sealed class ExplorerTab : TabPage
         try
         {
             using var effect = new MemoryStream(BitConverter.GetBytes((int)dropEffect));
-            var data = new DataObject(DataFormats.FileDrop, paths);
+            // FileDrop alone, as Explorer puts it: the FileName and FileNameW formats .NET adds by default hold
+            // local paths, which break the paste of the shell on the other side of a Remote Desktop connection.
+            var data = new DataObject();
+            data.SetData(DataFormats.FileDrop, autoConvert: false, paths);
             data.SetData("Preferred DropEffect", autoConvert: false, effect);
             Clipboard.SetDataObject(data, copy: true);
         }
@@ -437,7 +440,9 @@ internal sealed class ExplorerTab : TabPage
                 return;
 
             string[] paths = item.Selected ? GetSelectedListPaths() : [entry.FullName];
-            files.DoDragDrop(new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy | DragDropEffects.Move);
+            var data = new DataObject();
+            data.SetData(DataFormats.FileDrop, autoConvert: false, paths);
+            files.DoDragDrop(data, DragDropEffects.Copy | DragDropEffects.Move);
         };
         // Dropping files on a folder in the list moves them into it (Ctrl copies), as in Windows Explorer.
         files.AllowDrop = true;
@@ -755,7 +760,7 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    private void ShowNotice(string text)
+    internal void ShowNotice(string text)
     {
         if (IsDisposed)
             return;

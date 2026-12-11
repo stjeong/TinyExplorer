@@ -941,11 +941,24 @@ internal sealed class ExplorerForm : Form
         try
         {
             string[] sources = Clipboard.GetFileDropList().OfType<string>().ToArray();
+            // Paths that are not on this PC, such as the FileNameW path of a copy made on the other side of a
+            // Remote Desktop connection, come with the virtual files that hold their contents.
+            if (sources.Length > 0 && !sources.Any(source => File.Exists(source) || Directory.Exists(source)) &&
+                ShellPaste.ClipboardHasVirtualFiles())
+                sources = [];
             if (sources.Length == 0 && ShellPaste.ClipboardHasVirtualFiles())
             {
                 // Files copied inside a Remote Desktop session; the shell copies them with its own progress UI
                 // and the folder watcher refreshes the view as they arrive.
-                ShellPaste.PasteInto(destination, Handle);
+                try
+                {
+                    ShellPaste.PasteInto(destination, Handle);
+                }
+                catch (COMException)
+                {
+                    // The shell refuses some of these clipboards (DV_E_FORMATETC); read the files ourselves.
+                    _ = PasteVirtualFilesAsync(destination);
+                }
                 return;
             }
 
@@ -993,6 +1006,49 @@ internal sealed class ExplorerForm : Form
         finally
         {
             changingFiles = false;
+        }
+    }
+
+    private async Task PasteVirtualFilesAsync(string destination)
+    {
+        ExplorerTab? tab = ActiveTab;
+        try
+        {
+            VirtualFilePaste.Entry[]? entries = VirtualFilePaste.ReadEntries();
+            if (entries is null || entries.Length == 0)
+                return;
+
+            var existing = entries.Where(entry => !entry.IsDirectory &&
+                File.Exists(VirtualFilePaste.TargetPath(destination, entry))).ToArray();
+            var skip = new HashSet<int>();
+            if (existing.Length > 0)
+            {
+                string names = string.Join("\n", existing.Take(10).Select(entry => entry.RelativePath)) +
+                    (existing.Length > 10 ? $"\n… 외 {existing.Length - 10}개" : "");
+                DialogResult answer = MessageBox.Show(this,
+                    $"같은 이름의 파일이 {existing.Length}개 있습니다. 덮어쓸까요?\n\n{names}\n\n" +
+                    "[예] 덮어쓰기   [아니요] 건너뛰기   [취소] 붙여넣기 취소",
+                    "붙여넣기", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (answer == DialogResult.Cancel)
+                    return;
+                if (answer == DialogResult.No)
+                    skip.UnionWith(existing.Select(entry => entry.Index));
+            }
+
+            var progress = new Progress<string>(text => tab?.ShowNotice(text));
+            string[] created = await VirtualFilePaste.CopyAsync(destination, skip, progress);
+            tab?.ShowNotice($"붙여넣기 완료: {created.Length}개 항목");
+            foreach (ExplorerTab page in tabs.Pages)
+            {
+                if (string.Equals(page.CurrentPath, destination, StringComparison.OrdinalIgnoreCase))
+                    page.RefreshCurrentView(created);
+            }
+        }
+        catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
+        {
+            tab?.ShowNotice("붙여넣기 실패");
+            if (!IsDisposed)
+                MessageBox.Show(this, ex.Message, "붙여넣기", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
