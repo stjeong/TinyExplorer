@@ -25,6 +25,7 @@ internal sealed class ExplorerTabs : TabControl
     private int fontSize = ExplorerForm.DefaultFontSize;
     private TabPage? changingPage;
     private int changingDots;
+    private Icon? appIcon;
 
     // The header row sits in the window's title bar: the window's caption buttons cover its right end, and the
     // window's top resize edge covers its first pixels.
@@ -109,6 +110,16 @@ internal sealed class ExplorerTabs : TabControl
 
     internal void AddPage(ExplorerTab page) => TabPages.Insert(PageCount, page);
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            appIcon?.Dispose();
+            appIcon = null;
+        }
+        base.Dispose(disposing);
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -135,6 +146,8 @@ internal sealed class ExplorerTabs : TabControl
         dpi = newDpi;
         fontSize = points;
         Padding = new Point(Px(21), Px(7));
+        appIcon?.Dispose();
+        appIcon = null;
         UpdateTabWidth();
         Invalidate();
     }
@@ -157,7 +170,7 @@ internal sealed class ExplorerTabs : TabControl
         if (updatingTabWidth)
             return;
 
-        int available = ClientSize.Width - reservedRight - Px(8);
+        int available = ClientSize.Width - IconWidth - reservedRight - Px(8);
         int count = Math.Max(1, TabCount);
         int width = Math.Clamp(available / count, Px(96), Px(240));
         var size = new Size(width, ItemHeight);
@@ -211,6 +224,8 @@ internal sealed class ExplorerTabs : TabControl
 
     protected override void OnSelectedIndexChanged(EventArgs e)
     {
+        // The native control repaints the tabs where it lays them out, not where they are drawn.
+        Invalidate();
         if (!reordering)
             base.OnSelectedIndexChanged(e);
     }
@@ -219,12 +234,43 @@ internal sealed class ExplorerTabs : TabControl
     {
         using var background = new SolidBrush(ExplorerColors.TitleBar);
         e.Graphics.FillRectangle(background, ClientRectangle);
+        DrawAppIcon(e.Graphics);
+        // The tabs are drawn IconWidth to the right of where the native control lays them out.
+        e.Graphics.TranslateTransform(IconWidth, 0);
         for (int index = 0; index < TabCount; index++)
         {
             Rectangle bounds = GetTabRect(index);
-            if (bounds.Width > 0 && bounds.Height > 0 && e.ClipRectangle.IntersectsWith(bounds))
+            if (bounds.Width > 0 && bounds.Height > 0 && e.ClipRectangle.IntersectsWith(Shift(bounds)))
                 DrawTab(e.Graphics, TabPages[index], bounds, index);
         }
+    }
+
+    // Room left of the first tab for the program's icon.
+    private int IconWidth => Px(IconMargin + IconSize + IconMargin / 2);
+    private const int IconSize = 16;
+    private const int IconMargin = 12;
+
+    // From the native control's layout to where the tab is drawn in the client area.
+    private Rectangle Shift(Rectangle bounds) => bounds with { X = bounds.X + IconWidth };
+
+    private void DrawAppIcon(Graphics graphics)
+    {
+        if (TabCount == 0)
+            return;
+        int size = Px(IconSize);
+        appIcon ??= LoadAppIcon(size);
+        if (appIcon is null)
+            return;
+        // Centred on the tabs' rounded shape, which starts Px(6) below the row's top.
+        Rectangle row = GetTabRect(0);
+        int top = row.Top + Px(6) + (row.Height - Px(6) - size) / 2;
+        graphics.DrawIcon(appIcon, new Rectangle(Px(IconMargin), top, size, size));
+    }
+
+    private static Icon? LoadAppIcon(int size)
+    {
+        using Stream? stream = typeof(ExplorerForm).Assembly.GetManifestResourceStream(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
+        return stream is null ? null : new Icon(stream, size, size);
     }
 
     protected override void OnDrawItem(DrawItemEventArgs e)
@@ -237,7 +283,8 @@ internal sealed class ExplorerTabs : TabControl
         if (bounds.Width <= 0 || bounds.Height <= 0)
             return;
 
-        using BufferedGraphics frame = BufferedGraphicsManager.Current.Allocate(e.Graphics, bounds);
+        using BufferedGraphics frame = BufferedGraphicsManager.Current.Allocate(e.Graphics, Shift(bounds));
+        frame.Graphics.TranslateTransform(IconWidth, 0);
         DrawTab(frame.Graphics, page, bounds, e.Index);
         frame.Render();
     }
@@ -338,7 +385,7 @@ internal sealed class ExplorerTabs : TabControl
             return;
 
         if (HitPage(e.Location) is { } page)
-            PageContextMenuRequested?.Invoke(page, e.Location);
+            PageContextMenuRequested?.Invoke(page, e.Location with { X = e.X + IconWidth });
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -349,12 +396,22 @@ internal sealed class ExplorerTabs : TabControl
 
     protected override void WndProc(ref Message message)
     {
+        // The tabs are drawn IconWidth to the right of the native layout: give the native control, and the
+        // mouse handlers below, positions in its layout. Everything in this class works in those positions;
+        // only drawing, invalidating and points handed out are shifted back.
+        if (message.Msg is (>= 0x0200 and <= 0x0209) or (>= 0x020B and <= 0x020D) or 0x02A1) // client-area mouse
+        {
+            Point location = MousePositionInClient(message.LParam);
+            message.LParam = (nint)(((location.Y & 0xFFFF) << 16) | ((location.X - IconWidth) & 0xFFFF));
+        }
+
         // Outside the tabs the header row is title bar: let the form answer, so it can be dragged, double-clicked
         // to maximize and resized from its top edge.
         if (message.Msg == HitTest)
         {
             Point location = PointToClient(new Point(unchecked((short)(long)message.LParam),
                 unchecked((short)((long)message.LParam >> 16))));
+            location.X -= IconWidth;
             // The favourites tab is title bar too, apart from its + and star buttons.
             bool titleBar = !IsOverTab(location) || (IsOverNewTab(location) && HitButton(location) is null);
             if (location.Y < TopResizeBorder || (location.Y < HeaderBottom && titleBar))
@@ -385,7 +442,7 @@ internal sealed class ExplorerTabs : TabControl
             {
                 if (pressed.Favorites)
                 {
-                    Rectangle bounds = GetFavoritesBounds(GetTabRect(PageCount));
+                    Rectangle bounds = Shift(GetFavoritesBounds(GetTabRect(PageCount)));
                     FavoritesRequested?.Invoke(new Point(bounds.Left, bounds.Bottom));
                 }
                 else if (pressed.Page == newTab)
@@ -502,7 +559,7 @@ internal sealed class ExplorerTabs : TabControl
     private int? FindDropIndex(Point location)
     {
         Rectangle first = GetTabRect(0);
-        if (!ClientRectangle.Contains(location) || location.Y < first.Top || location.Y >= first.Bottom)
+        if (!ClientRectangle.Contains(location with { X = location.X + IconWidth }) || location.Y < first.Top || location.Y >= first.Bottom)
             return null;
 
         for (int index = 0; index < PageCount; index++)
@@ -627,7 +684,7 @@ internal sealed class ExplorerTabs : TabControl
         if (!IsHandleCreated || index < 0 || index >= TabCount)
             return;
 
-        Rectangle bounds = GetTabRect(index);
+        Rectangle bounds = Shift(GetTabRect(index));
         var rect = new NativeRect(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
         // Each owner-drawn header paints its own background in the buffer.
         InvalidateRect(Handle, ref rect, false);
