@@ -794,15 +794,17 @@ internal sealed class ExplorerTab : TabPage
                 return;
 
             string message;
-            using (var dialog = new GitCommitForm(name, changes, files.Font))
+            GitChange[] selected;
+            using (var dialog = new GitCommitForm(repository, name, changes, files.Font))
             {
                 if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
                     return;
                 message = dialog.CommitMessage;
+                selected = dialog.SelectedChanges;
             }
 
             ShowNotice($"git commit 중… {name}");
-            var (_, result) = await GitSync.CommitAsync(repository, message);
+            var (_, result) = await GitSync.CommitAsync(repository, message, selected);
             ShowNotice($"{name}: {result}");
         }
         finally

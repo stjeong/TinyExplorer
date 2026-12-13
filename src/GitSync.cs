@@ -37,27 +37,58 @@ internal static class GitSync
         return (true, parts.Count > 0 ? $"git sync 완료: {string.Join(", ", parts)}" : "git sync 완료: 이미 최신 상태");
     }
 
-    // The working tree's changes as "XY path" lines, or why git could not list them.
-    internal static async Task<(string[]? Changes, string? Error)> StatusAsync(string folder)
+    // The working tree's changes, one per file (untracked folders listed file by file), or why git could not list them.
+    internal static async Task<(GitChange[]? Changes, string? Error)> StatusAsync(string folder)
     {
-        // quotePath off: non-ASCII names as they are, not as octal escapes.
-        var (exitCode, output, error) = await RunGitAsync(folder, "-c", "core.quotePath=false", "status", "--porcelain");
+        // -z: names exactly as stored, NUL-separated, never quoted; a rename's original name follows it.
+        var (exitCode, output, error) = await RunGitAsync(folder, "status", "--porcelain", "-z", "-uall");
         if (exitCode != 0)
             return (null, $"git status 실패: {FirstNonEmpty(ErrorLine(error), LastLine(error), $"종료 코드 {exitCode}")}");
-        return (output.Split('\n').Select(line => Unquote(line.TrimEnd('\r'))).Where(line => line.Length > 0).ToArray(), null);
+
+        var changes = new List<GitChange>();
+        string[] fields = output.Split('\0');
+        for (int i = 0; i < fields.Length; i++)
+        {
+            string field = fields[i];
+            if (field.Length < 4)
+                continue;
+            string status = field[..2];
+            string? original = null;
+            if (status[0] is 'R' or 'C' && i + 1 < fields.Length)
+                original = fields[++i];
+            changes.Add(new GitChange(status, field[3..], original));
+        }
+        return (changes.ToArray(), null);
     }
 
-    // git quotes a name with spaces ("XY \"a b.txt\""); show it as typed when nothing in it is escaped.
-    private static string Unquote(string line) =>
-        line.Length > 4 && line[3] == '"' && line[^1] == '"' && !line.Contains('\\')
-            ? line[..3] + line[4..^1] : line;
-
-    // Stages every change (git add -A) and commits it with the message.
-    internal static async Task<(bool Succeeded, string Message)> CommitAsync(string folder, string message)
+    // The change to one file as a unified diff: against HEAD, or the whole file when git does not track it.
+    internal static async Task<(string? Diff, string? Error)> DiffAsync(string folder, GitChange change)
     {
-        if (await RunStepAsync(folder, "add", "-A") is { } addFailure)
+        string[] arguments = change.IsUntracked
+            ? ["diff", "--no-index", "--", "/dev/null", change.Path]
+            : await HeadAsync(folder) is null
+                ? ["diff", "--cached", "--", change.Path] // No commit yet: what is staged.
+                : ["diff", "HEAD", "-M", "--", .. change.Paths];
+        var (exitCode, output, error) = await RunGitWithInputAsync(folder, null, ["-c", "core.quotePath=false", .. arguments]);
+        // --no-index exits with 1 when the files differ.
+        if (exitCode != 0 && !(change.IsUntracked && exitCode == 1))
+            return (null, $"git diff 실패: {FirstNonEmpty(ErrorLine(error), LastLine(error), $"종료 코드 {exitCode}")}");
+        return (output, null);
+    }
+
+    // Stages the files (git add -A) and commits only them with the message; other staged changes stay staged.
+    internal static async Task<(bool Succeeded, string Message)> CommitAsync(string folder, string message,
+        IReadOnlyCollection<GitChange> changes)
+    {
+        // The paths go on standard input, so any number of them fits. Only changes with something unstaged are
+        // added: a staged deletion or a rename's old name is in neither the index nor the folder, and add refuses it.
+        string[] toAdd = changes.Where(change => change.Status[1] != ' ').Select(change => change.Path).ToArray();
+        if (toAdd.Length > 0 && await RunStepAsync(folder, string.Join('\0', toAdd), "add", "-A", "--pathspec-from-file=-",
+            "--pathspec-file-nul") is { } addFailure)
             return (false, addFailure);
-        if (await RunStepAsync(folder, "commit", "-m", message) is { } commitFailure)
+        string pathList = string.Join('\0', changes.SelectMany(change => change.Paths).Distinct());
+        if (await RunStepAsync(folder, pathList, "commit", "-m", message, "--only", "--pathspec-from-file=-",
+            "--pathspec-file-nul") is { } commitFailure)
             return (false, commitFailure);
 
         var (exitCode, output, _) = await RunGitAsync(folder, "log", "-1", "--format=%h %s");
@@ -66,9 +97,11 @@ internal static class GitSync
     }
 
     // Null when the step succeeded, else why it failed.
-    private static async Task<string?> RunStepAsync(string folder, string command, params string[] arguments)
+    private static Task<string?> RunStepAsync(string folder, string command) => RunStepAsync(folder, null, command);
+
+    private static async Task<string?> RunStepAsync(string folder, string? input, string command, params string[] arguments)
     {
-        var (exitCode, output, error) = await RunGitAsync(folder, [command, .. arguments]);
+        var (exitCode, output, error) = await RunGitWithInputAsync(folder, input, [command, .. arguments]);
         if (exitCode == 0)
             return null;
         // "fatal:"/"error:" (a rejected push), else a merge's conflict summary on standard output, else the first
@@ -103,7 +136,12 @@ internal static class GitSync
         Lines(text).FirstOrDefault(line => line.StartsWith("fatal:", StringComparison.OrdinalIgnoreCase) ||
             line.StartsWith("error:", StringComparison.OrdinalIgnoreCase)) ?? "";
 
-    private static async Task<(int ExitCode, string Output, string Error)> RunGitAsync(string folder, params string[] arguments)
+    private static Task<(int ExitCode, string Output, string Error)> RunGitAsync(string folder, params string[] arguments) =>
+        RunGitWithInputAsync(folder, null, arguments);
+
+    // input, when given, is written to git's standard input as UTF-8.
+    private static async Task<(int ExitCode, string Output, string Error)> RunGitWithInputAsync(string folder, string? input,
+        string[] arguments)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -134,9 +172,21 @@ internal static class GitSync
 
         using (process)
         {
-            process.StandardInput.Close();
+            // Read before writing, so git never waits on a full output pipe while this waits to write.
             Task<string> standardOutput = process.StandardOutput.ReadToEndAsync();
             Task<string> standardError = process.StandardError.ReadToEndAsync();
+            if (input is not null)
+            {
+                try
+                {
+                    await process.StandardInput.BaseStream.WriteAsync(new UTF8Encoding(false).GetBytes(input));
+                }
+                catch (IOException)
+                {
+                    // git ended without reading it all; its exit code says why.
+                }
+            }
+            process.StandardInput.Close();
             using var timeout = new CancellationTokenSource(StepTimeout);
             try
             {
@@ -157,4 +207,32 @@ internal static class GitSync
             return (process.ExitCode, await standardOutput, await standardError);
         }
     }
+}
+
+// One file in git status --porcelain: XY status, its path, and for a rename or copy the path it came from.
+internal sealed record GitChange(string Status, string Path, string? OriginalPath)
+{
+    internal bool IsUntracked => Status == "??";
+
+    // Every path the change touches: a rename commits the removal of its old name too.
+    internal string[] Paths => OriginalPath is null ? [Path] : [Path, OriginalPath];
+
+    internal string Description => Status switch
+    {
+        "??" => "새 파일",
+        "!!" => "무시됨",
+        _ when Status.Contains('U') || Status is "AA" or "DD" => "충돌",
+        _ => (Status[0] != ' ' ? Status[0] : Status[1]) switch
+        {
+            'M' => "수정",
+            'T' => "형식 변경",
+            'A' => "추가",
+            'D' => "삭제",
+            'R' => "이름 바꿈",
+            'C' => "복사",
+            _ => Status.Trim()
+        }
+    };
+
+    internal string DisplayPath => OriginalPath is null ? Path : $"{OriginalPath} → {Path}";
 }
