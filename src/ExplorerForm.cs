@@ -405,6 +405,11 @@ internal sealed class ExplorerForm : Form
     // header row takes its place.
     protected override void WndProc(ref Message m)
     {
+        // Releasing Alt after an image preview should not enter the window's menu mode.
+        const int SystemCommand = 0x0112, KeyMenu = 0xF100; // WM_SYSCOMMAND, SC_KEYMENU
+        if (m.Msg == SystemCommand && ((int)m.WParam & 0xFFF0) == KeyMenu && m.LParam == 0 && ImagePreview.SuppressKeyMenu)
+            return;
+
         // A drive arrived or left (a disk image mounted or ejected, a USB stick): update every tab's drives.
         const int DeviceChange = 0x0219; // WM_DEVICECHANGE
         const int DeviceArrival = 0x8000, DeviceRemoveComplete = 0x8004; // DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE

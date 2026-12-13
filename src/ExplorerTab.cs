@@ -469,6 +469,7 @@ internal sealed class ExplorerTab : TabPage
             BeginInvoke(() => TransferInto(folder.FullName, sources, copy));
         };
         _ = new HangulTypeAhead(files);
+        _ = new ImagePreview(files);
         files.KeyDown += (_, e) =>
         {
             if (e.KeyData == (Keys.Control | Keys.A) && files.Focused)
