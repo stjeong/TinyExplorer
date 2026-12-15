@@ -272,8 +272,14 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         restoring = true;
         if (session?.Windows is { Length: > 0 } savedWindows)
         {
+            // Main windows are saved before the windows detached from them.
+            var restored = new List<ExplorerForm>();
             foreach (ExplorerSession savedWindow in savedWindows)
-                ShowWindow(savedWindow, null, true, inputMode);
+            {
+                ExplorerForm? main = savedWindow.MainWindow is { } index && index >= 0 && index < restored.Count
+                    ? restored[index] : null;
+                restored.Add(ShowWindow(savedWindow, null, true, inputMode, main?.MainWindow ?? main));
+            }
         }
         else
         {
@@ -288,9 +294,18 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         SaveSession();
     }
 
-    private void ShowWindow(ExplorerSession? session, string? startingPath, bool restore, StartupInputMode? inputMode)
+    // Shows a tab taken out of the source window in a window of its own, which can dock back to the main window.
+    internal ExplorerForm DetachTab(ExplorerForm source, ExplorerTab tab, Point location)
     {
-        var form = new ExplorerForm(this, session, restore, startingPath);
+        ExplorerForm form = ShowWindow(source.CaptureSession(), null, false, null, source.MainWindow ?? source, tab, location);
+        SaveSession();
+        return form;
+    }
+
+    private ExplorerForm ShowWindow(ExplorerSession? session, string? startingPath, bool restore, StartupInputMode? inputMode,
+        ExplorerForm? mainWindow = null, ExplorerTab? detachedTab = null, Point? location = null)
+    {
+        var form = new ExplorerForm(this, session, restore, startingPath, mainWindow, detachedTab, location);
         form.SetAvailableUpdate(availableUpdate);
         if (inputMode is { } mode)
             form.Shown += (_, _) => form.ApplyStartupInputMode(mode);
@@ -298,15 +313,42 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         form.Activated += (_, _) => activeWindow = form;
         form.FormClosed += (_, _) =>
         {
-            windows.Remove(form);
+            // A detached window already left the set when it closes along with its main window.
+            if (!windows.Remove(form))
+                return;
             if (activeWindow == form)
                 activeWindow = null;
+            CloseDetachedWindows(form);
             if (windows.Count == 0)
                 ExitThread();
             else
                 SaveSession();
         };
         form.Show();
+        return form;
+    }
+
+    // Detached windows belong to their main window and close with it.
+    private void CloseDetachedWindows(ExplorerForm main)
+    {
+        if (exiting)
+            return; // Application.Exit closes every window itself.
+
+        ExplorerForm[] detached = windows.Where(form => form.MainWindow == main).ToArray();
+        // Leave the set first, so none of them saves a session without its main window.
+        windows.ExceptWith(detached);
+        foreach (ExplorerForm form in detached)
+        {
+            if (activeWindow == form)
+                activeWindow = null;
+            form.Close();
+        }
+    }
+
+    internal void UpdateFavoriteCounts()
+    {
+        foreach (ExplorerForm form in windows)
+            form.UpdateFavoriteCount();
     }
 
     internal void OpenFolderTab(string path, int? tabIndex = null)
@@ -350,7 +392,7 @@ internal sealed class ExplorerWindowContext : ApplicationContext
             ActivateWindow(form);
     }
 
-    private void ActivateWindow(ExplorerForm form)
+    internal void ActivateWindow(ExplorerForm form)
     {
         if (exiting)
             return;
@@ -366,7 +408,12 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         if (restoring || exiting || windows.Count == 0)
             return;
 
-        ExplorerSession[] sessions = windows.Select(form => form.CaptureSession()).ToArray();
+        // Main windows first, so restoring finds them before the windows detached from them.
+        ExplorerForm[] ordered = windows.OrderBy(form => form.MainWindow is not null).ToArray();
+        ExplorerSession[] sessions = ordered.Select(form => form.CaptureSession() with
+        {
+            MainWindow = form.MainWindow is { } main ? Array.IndexOf(ordered, main) : null
+        }).ToArray();
         (sessions[0] with { Windows = sessions }).Save(ExplorerSession.StoragePath);
     }
 
@@ -391,9 +438,10 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         base.Dispose(disposing);
     }
 
-    internal void SaveLastWindow()
+    internal void SaveLastWindow(ExplorerForm closing)
     {
-        if (windows.Count == 1)
+        // Saved while the window is still whole; the windows detached from it close with it.
+        if (windows.All(form => form == closing || form.MainWindow == closing))
             SaveSession();
     }
 

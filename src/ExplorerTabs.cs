@@ -94,6 +94,8 @@ internal sealed class ExplorerTabs : TabControl
     internal event Action<Point>? FavoritesRequested;
     internal event Action<ExplorerTab, Point>? PageContextMenuRequested;
     internal event Action? PageOrderChanged;
+    // A tab was dragged well away from the header row; the mouse button may still be down.
+    internal event Action<ExplorerTab>? DetachPageRequested;
 
     internal ExplorerTabs()
     {
@@ -471,6 +473,12 @@ internal sealed class ExplorerTabs : TabControl
         {
             Point location = MousePositionInClient(message.LParam);
             UpdateDrag(location);
+            if (dragPage is null)
+            {
+                // The release itself was far enough away to detach the tab.
+                base.WndProc(ref message);
+                return;
+            }
             bool clicked = !dragging && HitPage(location) == source;
             int? destination = dropIndex;
             ClearDrag();
@@ -553,8 +561,34 @@ internal sealed class ExplorerTabs : TabControl
             SetHoveredButton(null);
         }
 
+        if (dragPage is { } page && IsFarFromHeader(location))
+        {
+            ClearDrag();
+            Capture = false;
+            // Posted, so the tab is not removed while the tab control is still handling this mouse message.
+            BeginInvoke(() =>
+            {
+                if (PageCount > 1 && TabPages.Contains(page))
+                    DetachPageRequested?.Invoke(page);
+            });
+            return;
+        }
+
         SetDropIndex(FindDropIndex(location));
     }
+
+    private bool IsFarFromHeader(Point location)
+    {
+        var header = new Rectangle(-IconWidth, 0, ClientSize.Width, HeaderBottom);
+        int distance = Px(DetachDistance);
+        return !Rectangle.Inflate(header, distance, distance).Contains(location);
+    }
+
+    // How far outside the header row a dragged tab leaves the window, in 96-DPI pixels.
+    private const int DetachDistance = 40;
+
+    // Where the middle of the first tab's title is drawn, for placing a detached window under the mouse.
+    internal Point FirstTabGrip => new(IconWidth + Px(50), HeaderBottom / 2 + Px(3));
 
     private int? FindDropIndex(Point location)
     {

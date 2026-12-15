@@ -17,7 +17,8 @@ internal sealed class ExplorerForm : Form
     private readonly ContextMenuStrip layoutMenu = new();
     private readonly ToolStripMenuItem detailsLayout = new("Details");
     private readonly ToolStripMenuItem thumbnailLayout = new("Extra Large Icons");
-    private readonly HashSet<string> favorites = new(StringComparer.OrdinalIgnoreCase);
+    // A detached window shares its main window's favorites, folder sorts and layouts.
+    private readonly HashSet<string> favorites;
     private readonly Icon windowIcon = new(typeof(ExplorerForm), "Assets.TinyExplorer.ico");
     private readonly TextBox address = new()
     {
@@ -74,7 +75,7 @@ internal sealed class ExplorerForm : Form
     // "보기" with a chevron drawn in its right padding; a click opens the layout menu below it.
     private readonly Label layoutLabel = new() { Text = "보기", AutoSize = true, Anchor = AnchorStyles.Left, Cursor = Cursors.Hand };
     // The layout chosen for a folder, for this window's tabs while it is open.
-    private readonly Dictionary<string, ListLayout> folderLayouts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ListLayout> folderLayouts;
     private readonly TableLayoutPanel addressField;
     private readonly TableLayoutPanel filterField;
     private readonly TableLayoutPanel searchField;
@@ -83,7 +84,7 @@ internal sealed class ExplorerForm : Form
     private readonly ToolStripMenuItem newWindowItem;
     private readonly ToolStripStatusLabel statusText = new();
     private readonly Stack<RecycledEntry> deletedEntries = new();
-    private readonly Dictionary<string, FolderSort> folderSorts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, FolderSort> folderSorts;
     private readonly System.Windows.Forms.Timer folderSortCleanupTimer = new() { Interval = 60_000 };
     private DateOnly? lastFolderSortCleanup;
     private Font? configuredFont;
@@ -97,6 +98,11 @@ internal sealed class ExplorerForm : Form
     private readonly ExplorerSession? session;
     private readonly bool restoreSession;
     private readonly string? startingPath;
+    private const string DockText = "Docking to Main Window";
+    // The window this one was detached from by dragging a tab out; null for a main window.
+    internal ExplorerForm? MainWindow { get; }
+    private readonly ToolStripMenuItem dockTab = new(DockText);
+    private ExplorerTab? detachedTab;
     private readonly ActiveFolderWatcher folderWatcher;
     // Cycles the dots after the watched tab's title while its folder keeps changing: 1, 2, 3, 2, 1, ...
     private readonly System.Windows.Forms.Timer changingTimer = new() { Interval = 350 };
@@ -106,8 +112,14 @@ internal sealed class ExplorerForm : Form
     private ExplorerTab? ActiveTab => tabs.SelectedTab as ExplorerTab;
     private static string AppVersion => Application.ProductVersion.Split('+', 2)[0];
 
-    internal ExplorerForm(ExplorerWindowContext windows, ExplorerSession? session, bool restoreSession, string? startingPath)
+    internal ExplorerForm(ExplorerWindowContext windows, ExplorerSession? session, bool restoreSession, string? startingPath,
+        ExplorerForm? mainWindow = null, ExplorerTab? detachedTab = null, Point? location = null)
     {
+        MainWindow = mainWindow;
+        this.detachedTab = detachedTab;
+        favorites = mainWindow?.favorites ?? new(StringComparer.OrdinalIgnoreCase);
+        folderSorts = mainWindow?.folderSorts ?? new(StringComparer.OrdinalIgnoreCase);
+        folderLayouts = mainWindow?.folderLayouts ?? new(StringComparer.OrdinalIgnoreCase);
         this.windows = windows;
         this.session = session;
         this.restoreSession = restoreSession;
@@ -124,12 +136,14 @@ internal sealed class ExplorerForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         if (restoreSession && session?.WindowPosition is { } position)
         {
-            var location = new Point(position.X, position.Y);
-            if (Screen.AllScreens.Any(screen => screen.WorkingArea.Contains(location)))
-            {
-                StartPosition = FormStartPosition.Manual;
-                Location = location;
-            }
+            var saved = new Point(position.X, position.Y);
+            if (Screen.AllScreens.Any(screen => screen.WorkingArea.Contains(saved)))
+                location = saved;
+        }
+        if (location is { } start)
+        {
+            StartPosition = FormStartPosition.Manual;
+            Location = start;
         }
         // The tab header row is the title bar, so the form behind it shows the title bar colour.
         BackColor = ExplorerColors.TitleBar;
@@ -173,7 +187,15 @@ internal sealed class ExplorerForm : Form
             if (menuTab is { } keep)
                 CloseOtherTabs(keep);
         };
-        tabMenuItems = [closeOtherTabs, new ToolStripSeparator(), .. appMenu];
+        // Posted, so the menu has handed back its borrowed items before the tab leaves this window.
+        dockTab.Click += (_, _) => BeginInvoke(() =>
+        {
+            if (menuTab is { } tab && tabs.TabPages.Contains(tab))
+                DockToMainWindow([tab]);
+        });
+        tabMenuItems = MainWindow is null
+            ? [closeOtherTabs, new ToolStripSeparator(), .. appMenu]
+            : [dockTab, closeOtherTabs, new ToolStripSeparator(), .. appMenu];
 
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         navigationBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -243,6 +265,7 @@ internal sealed class ExplorerForm : Form
         tabs.FavoritesRequested += ShowFavoritesMenu;
         tabs.PageContextMenuRequested += ShowTabContextMenu;
         tabs.PageOrderChanged += SaveSession;
+        tabs.DetachPageRequested += DetachTab;
         var openAddressInTerminal = new IconMenuItem("터미널에서 열기", MenuIcons.Terminal);
         openAddressInTerminal.Click += (_, _) => OpenAddressInTerminal();
         var deleteAddressFolder = new ToolStripMenuItem("삭제");
@@ -330,13 +353,13 @@ internal sealed class ExplorerForm : Form
 
     protected override void OnLoad(EventArgs e)
     {
-        foreach (string path in session?.Favorites ?? [])
+        foreach (string path in MainWindow is null ? session?.Favorites ?? [] : [])
         {
             if (!string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path))
                 favorites.Add(Path.TrimEndingDirectorySeparator(path));
         }
         tabs.SetFavoriteCount(favorites.Count);
-        if (session?.FolderSorts is { } savedSorts)
+        if (MainWindow is null && session?.FolderSorts is { } savedSorts)
         {
             foreach (var (path, sort) in savedSorts)
             {
@@ -350,7 +373,12 @@ internal sealed class ExplorerForm : Form
         int savedFontSize = session?.FontSize ?? DefaultFontSize;
         SetExplorerFont(savedFontSize is >= MinimumFontSize and <= MaximumFontSize ? savedFontSize : DefaultFontSize);
         ClientSize = new Size(ScalePixels(1000, DeviceDpi), ScalePixels(625, DeviceDpi));
-        if (!restoreSession && startingPath is not null && Path.IsPathFullyQualified(startingPath) && Directory.Exists(startingPath))
+        if (detachedTab is { } detached)
+        {
+            detachedTab = null;
+            AdoptTab(detached, hideHiddenItems);
+        }
+        else if (!restoreSession && startingPath is not null && Path.IsPathFullyQualified(startingPath) && Directory.Exists(startingPath))
         {
             AddTab(new TreeState(startingPath, [startingPath], DirectRoot: startingPath));
         }
@@ -376,7 +404,7 @@ internal sealed class ExplorerForm : Form
         if (updating && e.CloseReason == CloseReason.UserClosing)
             e.Cancel = true;
         if (!e.Cancel)
-            windows.SaveLastWindow();
+            windows.SaveLastWindow(this);
     }
 
     internal void ApplyStartupInputMode(StartupInputMode mode) => mode.Apply(address.Handle);
@@ -409,6 +437,22 @@ internal sealed class ExplorerForm : Form
         const int SystemCommand = 0x0112, KeyMenu = 0xF100; // WM_SYSCOMMAND, SC_KEYMENU
         if (m.Msg == SystemCommand && ((int)m.WParam & 0xFFF0) == KeyMenu && m.LParam == 0 && ImagePreview.SuppressKeyMenu)
             return;
+
+        if (m.Msg == SystemCommand && ((int)m.WParam & 0xFFF0) == DockCommand && MainWindow is not null)
+        {
+            BeginInvoke(() => DockToMainWindow(tabs.Pages.ToArray()));
+            return;
+        }
+
+        // The drawn title bar of a detached window opens the system menu, which holds the docking command.
+        const int NonClientRightButtonDown = 0x00A4, NonClientRightButtonUp = 0x00A5; // WM_NCRBUTTONDOWN, WM_NCRBUTTONUP
+        if (MainWindow is not null && m.WParam == CaptionHit &&
+            m.Msg is NonClientRightButtonDown or NonClientRightButtonUp)
+        {
+            if (m.Msg == NonClientRightButtonUp)
+                ShowSystemMenu(new Point(unchecked((short)(long)m.LParam), unchecked((short)((long)m.LParam >> 16))));
+            return;
+        }
 
         // A drive arrived or left (a disk image mounted or ejected, a USB stick): update every tab's drives.
         const int DeviceChange = 0x0219; // WM_DEVICECHANGE
@@ -457,7 +501,40 @@ internal sealed class ExplorerForm : Form
         SetWindowPos(Handle, 0, 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010);
         // Cut items stay dimmed only while the clipboard still holds them.
         AddClipboardFormatListener(Handle);
+        if (MainWindow is not null)
+        {
+            // The title bar's right-click menu is the system menu.
+            nint menu = GetSystemMenu(Handle, false);
+            InsertMenu(menu, 0, ByPosition, DockCommand, DockText);
+            InsertMenu(menu, 1, ByPosition | MenuSeparator, 0, null);
+        }
     }
+
+    private void ShowSystemMenu(Point screen)
+    {
+        const uint RightButton = 0x0002, ReturnCommand = 0x0100; // TPM_RIGHTBUTTON, TPM_RETURNCMD
+        Activate();
+        int command = TrackPopupMenuEx(GetSystemMenu(Handle, false), RightButton | ReturnCommand, screen.X, screen.Y, Handle, 0);
+        if (command != 0)
+            PostMessage(Handle, 0x0112 /* WM_SYSCOMMAND */, command, 0);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int TrackPopupMenuEx(nint menu, uint flags, int x, int y, nint window, nint parameters);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(nint window, int message, nint wParam, nint lParam);
+
+    private const int DockCommand = 0x0110; // below 0xF000, with the low four bits clear, as WM_SYSCOMMAND needs
+    private const uint ByPosition = 0x0400, MenuSeparator = 0x0800; // MF_BYPOSITION, MF_SEPARATOR
+
+    [DllImport("user32.dll")]
+    private static extern nint GetSystemMenu(nint window, [MarshalAs(UnmanagedType.Bool)] bool revert);
+
+    [DllImport("user32.dll", EntryPoint = "InsertMenuW", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool InsertMenu(nint menu, uint position, uint flags, nint id, string? text);
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
@@ -584,9 +661,12 @@ internal sealed class ExplorerForm : Form
 
     private void MoveWindowFromToolbar(object? sender, MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left)
-            return;
+        if (e.Button == MouseButtons.Left)
+            MoveWithMouse();
+    }
 
+    private void MoveWithMouse()
+    {
         // Hand the press to Windows as a title bar press, so it moves (and snaps) the window.
         const int NonClientLeftButtonDown = 0x00A1; // WM_NCLBUTTONDOWN
         Point screen = Cursor.Position;
@@ -1200,6 +1280,71 @@ internal sealed class ExplorerForm : Form
     private ExplorerTab AddTab(TreeState? state = null)
     {
         var tab = new ExplorerTab(hideHiddenItems, folderSorts, favorites, folderLayouts);
+        ShowTab(tab);
+        tab.RestoreTreeState(state ?? new TreeState(null, []));
+        UpdateHeader();
+        windows.QueueSessionSave();
+        return tab;
+    }
+
+    // Takes over a live tab of another window, with its history, selection and running work.
+    private void AdoptTab(ExplorerTab tab, bool hidesHiddenItems)
+    {
+        ShowTab(tab);
+        if (hidesHiddenItems != hideHiddenItems)
+            tab.SetHiddenItemVisibility(hideHiddenItems);
+        UpdateHeader();
+        windows.QueueSessionSave();
+    }
+
+    // Takes a tab out of this window without disposing it.
+    private void ReleaseTab(ExplorerTab tab)
+    {
+        int index = tabs.TabPages.IndexOf(tab);
+        if (tabs.PageCount > 1 && tab == ActiveTab)
+            tabs.SelectedIndex = index == tabs.PageCount - 1 ? index - 1 : index + 1;
+        tab.ReleaseFromWindow();
+        tabs.TabPages.Remove(tab);
+        UpdateHeader();
+    }
+
+    private void DetachTab(ExplorerTab tab)
+    {
+        Point grip = tabs.FirstTabGrip;
+        Point cursor = Cursor.Position;
+        ReleaseTab(tab);
+        ExplorerForm form = windows.DetachTab(this, tab, new Point(cursor.X - grip.X, cursor.Y - grip.Y));
+        // Its tab goes under the mouse, measured at the new window's own DPI, and follows it while the button is down.
+        Point formGrip = form.PointToClient(form.tabs.PointToScreen(form.tabs.FirstTabGrip));
+        Point frame = form.PointToScreen(Point.Empty);
+        cursor = Cursor.Position;
+        form.Location = new Point(cursor.X - formGrip.X - (frame.X - form.Left), cursor.Y - formGrip.Y - (frame.Y - form.Top));
+        if ((MouseButtons & MouseButtons.Left) != 0)
+            form.MoveWithMouse();
+    }
+
+    // Moves the tabs to the end of the main window's, and closes this window when none is left.
+    private void DockToMainWindow(ExplorerTab[] moving)
+    {
+        if (MainWindow is not { IsDisposed: false } main || moving.Length == 0)
+            return;
+
+        ExplorerTab selected = ActiveTab is { } active && moving.Contains(active) ? active : moving[^1];
+        foreach (ExplorerTab tab in moving)
+        {
+            ReleaseTab(tab);
+            main.AdoptTab(tab, hideHiddenItems);
+        }
+        windows.ActivateWindow(main);
+        main.SelectFolderTab(selected);
+        if (tabs.PageCount == 0)
+            Close();
+        else
+            SaveSession();
+    }
+
+    private void ShowTab(ExplorerTab tab)
+    {
         tab.FolderChanged += (_, _) =>
         {
             if (tab == ActiveTab)
@@ -1238,17 +1383,16 @@ internal sealed class ExplorerForm : Form
         tabs.AddPage(tab);
         tabs.SelectedTab = tab;
         tab.ApplyDpi(DeviceDpi, fontSize, Font);
-        tab.RestoreTreeState(state ?? new TreeState(null, []));
-        UpdateHeader();
-        windows.QueueSessionSave();
-        return tab;
     }
+
+    internal void UpdateFavoriteCount() => tabs.SetFavoriteCount(favorites.Count);
 
     private void ToggleFavorite(string path)
     {
         if (!favorites.Add(path))
             favorites.Remove(path);
-        tabs.SetFavoriteCount(favorites.Count);
+        // Detached windows and their main window share the favorites.
+        windows.UpdateFavoriteCounts();
         SaveSession();
     }
 

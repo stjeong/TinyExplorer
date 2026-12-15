@@ -108,6 +108,19 @@ internal sealed class ExplorerTab : TabPage
     internal event Action<string, FolderSort>? FolderSortChanged;
     // The columns' display order after the user dragged a header: element i is where column i shows.
     internal event Action<int[]>? ColumnOrderChanged;
+
+    // Cuts the tab loose from the window that shows it, before another window takes it over.
+    internal void ReleaseFromWindow()
+    {
+        FolderChanged = null;
+        FolderProgressChanged = null;
+        OpenInNewTabRequested = null;
+        ToggleFavoriteRequested = null;
+        EntryRenamed = null;
+        FolderSortChanged = null;
+        ColumnOrderChanged = null;
+    }
+
     internal string? CurrentPath => tree.SelectedNode?.Tag as string;
     private string status = "드라이브를 선택하세요.";
     // The result of an action such as git sync, shown before the folder's own status until another folder is
