@@ -63,6 +63,10 @@ internal sealed class ExplorerForm : Form
     // uNote, when the Start menu has it, left of "보기"; hidden until the background search finds it.
     private readonly NavigationButton uNoteButton = new(
         size => StartMenuApp.Find(StartMenuApp.UNote)?.LoadIcon(size), "uNote 실행") { Visible = false };
+    // Control Panel, right before "보기", with control.exe's own icon.
+    private static string ControlPanelProgram => Path.Combine(Environment.SystemDirectory, "control.exe");
+    private readonly NavigationButton controlPanelButton = new(
+        size => ShellIcons.LoadFile(ControlPanelProgram, size), "제어판 실행");
     private readonly FlowLayoutPanel navigationButtons = new()
     {
         AutoSize = true,
@@ -207,7 +211,7 @@ internal sealed class ExplorerForm : Form
         addressField = CreateField(address);
         filterField = CreateField(fileFilter);
         searchField = CreateField(fileSearch);
-        navigationButtons.Controls.AddRange([backButton, forwardButton, upButton, refreshButton, uNoteButton]);
+        navigationButtons.Controls.AddRange([backButton, forwardButton, upButton, refreshButton, uNoteButton, controlPanelButton]);
         backButton.Click += (_, _) => ActiveTab?.GoBack();
         forwardButton.Click += (_, _) => ActiveTab?.GoForward();
         upButton.Click += (_, _) => ActiveTab?.GoUp();
@@ -219,6 +223,7 @@ internal sealed class ExplorerForm : Form
                 ActiveTab?.RefreshCurrentView();
         };
         uNoteButton.Click += (_, _) => StartUNote();
+        controlPanelButton.Click += (_, _) => StartControlPanel();
         StartMenuApp.Changed += OnStartMenuAppChanged;
         HandleCreated += (_, _) => UpdateUNoteButton();
         // Coming back to the window searches again (at most every 30 seconds), so installing or removing uNote shows.
@@ -639,6 +644,19 @@ internal sealed class ExplorerForm : Form
         if (found)
             uNoteButton.ApplyDpi(DeviceDpi); // loads the icon of the app found
         uNoteButton.Visible = found;
+    }
+
+    private void StartControlPanel()
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(ControlPanelProgram) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"제어판을 실행할 수 없습니다.\n{ex.Message}", "제어판",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void StartUNote()
