@@ -1001,6 +1001,14 @@ internal sealed class ExplorerForm : Form
             tabs.MoveSelection((keyData & Keys.Shift) != 0))
             return true;
 
+        // Delete in the folder tree removes the selected folder, with everything in it.
+        if (keyData == Keys.Delete && ActiveTab is { IsTreeFocused: true, CanSearch: true, CurrentPath: { } folder })
+        {
+            if (!changingFiles)
+                DeleteFolder(folder);
+            return true;
+        }
+
         if (keyData == Keys.Delete && ActiveTab is { } tab &&
             tab.GetFocusedListSelection() is { Length: > 0 } entries)
         {
@@ -1540,12 +1548,25 @@ internal sealed class ExplorerForm : Form
 
     private void DeleteAddressFolder()
     {
-        const string caption = "삭제";
         string input = address.Text.Trim();
         string? path = ParseAddress(input);
         if (path is null || !Directory.Exists(path))
         {
-            MessageBox.Show(this, $"경로의 폴더를 찾을 수 없습니다.\n{input}", caption,
+            MessageBox.Show(this, $"경로의 폴더를 찾을 수 없습니다.\n{input}", "삭제",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        DeleteFolder(path);
+    }
+
+    // Moves the folder and everything in it to the Recycle Bin after asking; Ctrl+Z brings it back.
+    private void DeleteFolder(string path)
+    {
+        const string caption = "삭제";
+        path = Path.TrimEndingDirectorySeparator(path);
+        if (!Directory.Exists(path))
+        {
+            MessageBox.Show(this, $"폴더를 찾을 수 없습니다.\n{path}", caption,
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }

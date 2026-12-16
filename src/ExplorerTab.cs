@@ -134,6 +134,7 @@ internal sealed class ExplorerTab : TabPage
     private readonly HashSet<string> busyRepositories = new(StringComparer.OrdinalIgnoreCase);
     internal bool CanSearch => tree.SelectedNode is { Tag: string } node && node != thisPcNode;
     internal bool IsThisPc => tree.SelectedNode == thisPcNode;
+    internal bool IsTreeFocused => tree.Focused;
     internal bool CanPaste => CanSearch && (files.Focused || tree.Focused);
     internal int? FilteredFileCount => CanSearch && HasActiveSearch ? files.Items.Count : null;
     private bool HasActiveSearch => searchPattern != "*" || searchTerm.Length > 0;
