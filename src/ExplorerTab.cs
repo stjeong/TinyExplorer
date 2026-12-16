@@ -950,6 +950,36 @@ internal sealed class ExplorerTab : TabPage
         return ShellIcons.LoadFileType("file.exe", size);
     }
 
+    // Repaints just the icons of the rows drawn with the key, without erasing, so the rest of the list does not
+    // flicker as program icons arrive one by one.
+    private void RedrawIcons(string key)
+    {
+        if (!files.IsHandleCreated || !files.Visible)
+            return;
+
+        Rectangle client = files.ClientRectangle;
+        foreach (ListViewItem row in files.Items)
+        {
+            if (!string.Equals(row.ImageKey, key, StringComparison.OrdinalIgnoreCase))
+                continue;
+            Rectangle icon = files.GetItemRect(row.Index, ItemBoundsPortion.Icon);
+            if (!icon.IntersectsWith(client))
+                continue;
+            var bounds = new NativeRect { Left = icon.Left, Top = icon.Top, Right = icon.Right, Bottom = icon.Bottom };
+            InvalidateRect(files.Handle, ref bounds, false);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool InvalidateRect(nint window, ref NativeRect bounds, [MarshalAs(UnmanagedType.Bool)] bool erase);
+
     private readonly Queue<string> ownIconQueue = new();
     private readonly Dictionary<string, int> ownIconIndexes = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> queuedOwnIcons = new(StringComparer.OrdinalIgnoreCase);
@@ -1000,7 +1030,7 @@ internal sealed class ExplorerTab : TabPage
                     replaced = true;
                 }
                 if (replaced)
-                    files.Invalidate();
+                    RedrawIcons(key);
             }
         }
         finally
