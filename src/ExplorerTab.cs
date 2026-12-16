@@ -156,10 +156,13 @@ internal sealed class ExplorerTab : TabPage
         return paths.Length > 0 && PutOnClipboard(paths, DragDropEffects.Copy, "복사");
     }
 
-    // Cut works on the file list only: moving the folder a tab is showing would leave the tab on a missing path.
+    // Cuts the list's selection, or the tree's selected folder (not a drive). Tabs showing a folder that is
+    // moved away go to a neighbouring folder when it is pasted.
     internal bool TryCutSelection()
     {
-        string[] paths = files.Focused ? GetSelectedListPaths() : [];
+        string[] paths = files.Focused
+            ? GetSelectedListPaths()
+            : tree.Focused && CanSearch && CurrentPath is { } path && Path.GetDirectoryName(path) is not null ? [path] : [];
         if (paths.Length == 0 || !PutOnClipboard(paths, DragDropEffects.Move, "잘라내기"))
             return paths.Length > 0;
         CutMarks.Set(paths);
@@ -1457,7 +1460,8 @@ internal sealed class ExplorerTab : TabPage
 
     internal void RemoveDeletedFolder(string path)
     {
-        TreeNode? node = FindLoadedNode(path);
+        // A tab opened directly on a folder inside the removed one has no node for it: its own top node goes.
+        TreeNode? node = FindLoadedNode(path) ?? OutermostSelectedNodeInside(path);
         if (node is null)
         {
             if (string.Equals(CurrentPath, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
@@ -1491,6 +1495,20 @@ internal sealed class ExplorerTab : TabPage
         node.Remove();
         if (tree.SelectedNode == parent)
             RefreshCurrentView();
+    }
+
+    // The node nearest the root, on the way to the selected one, whose folder is the given one or inside it.
+    private TreeNode? OutermostSelectedNodeInside(string folder)
+    {
+        string prefix = Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar;
+        TreeNode? outermost = null;
+        for (TreeNode? current = tree.SelectedNode; current is not null; current = current.Parent)
+        {
+            if (current.Tag is string path && (string.Equals(path, folder, StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                outermost = current;
+        }
+        return outermost;
     }
 
     // Finds a node only among those already loaded, without populating the tree on the way.

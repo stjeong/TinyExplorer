@@ -1086,7 +1086,14 @@ internal sealed class ExplorerForm : Form
             string[] created;
             if (move)
             {
+                string[] folders = sources.Where(Directory.Exists).ToArray();
                 created = ShellFileOperation.Move(sources, destination, Handle);
+                // A tab on a folder that moved away (or inside one) leaves it, as when it is deleted.
+                foreach (string folder in folders.Where(folder => !Directory.Exists(folder)))
+                {
+                    foreach (ExplorerTab tab in tabs.Pages)
+                        tab.RemoveDeletedFolder(folder);
+                }
                 // Like Explorer, cut items are pasted once: the clipboard no longer points at them.
                 if (sources.All(source => !File.Exists(source) && !Directory.Exists(source)))
                     Clipboard.Clear();
