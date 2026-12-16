@@ -924,15 +924,88 @@ internal sealed class ExplorerTab : TabPage
             ? OwnIconKeyPrefix + file.FullName
             : "file" + file.Extension;
 
-    private static void AddFileTypeIcons(ImageList images, IEnumerable<ListViewItem> items)
+    private void AddFileTypeIcons(ImageList images, IEnumerable<ListViewItem> items)
     {
         foreach (string key in items.Select(item => item.ImageKey).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (images.Images.ContainsKey(key))
                 continue;
 
-            using Bitmap? icon = LoadKeyIcon(key, images.ImageSize.Width);
+            using Bitmap? icon = LoadListIcon(key, images.ImageSize.Width);
             AddPaddedIcon(images, key, icon);
+        }
+    }
+
+    // A program's own icon means opening the program, which can take a while the first time (an antivirus
+    // scanning it, a cold disk), so the list shows the generic program icon and the own icon follows.
+    private Bitmap? LoadListIcon(string key, int size)
+    {
+        if (!key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal))
+            return LoadKeyIcon(key, size);
+
+        // Read once per tab; a list made later (another DPI, the previews' list) draws from the same index.
+        if (ownIconIndexes.TryGetValue(key, out int known))
+            return ShellIcons.LoadIndex(known, size) ?? ShellIcons.LoadFileType("file.exe", size);
+        QueueOwnIcon(key);
+        return ShellIcons.LoadFileType("file.exe", size);
+    }
+
+    private readonly Queue<string> ownIconQueue = new();
+    private readonly Dictionary<string, int> ownIconIndexes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> queuedOwnIcons = new(StringComparer.OrdinalIgnoreCase);
+    private bool loadingOwnIcons;
+
+    private void QueueOwnIcon(string key)
+    {
+        if (!queuedOwnIcons.Add(key))
+            return;
+        ownIconQueue.Enqueue(key);
+        if (!loadingOwnIcons)
+            _ = LoadOwnIconsAsync();
+    }
+
+    // One program at a time, its file read off the UI thread; each icon replaces the placeholder under the same key in the
+    // lists that hold it, so the rows need no change.
+    private async Task LoadOwnIconsAsync()
+    {
+        loadingOwnIcons = true;
+        try
+        {
+            while (ownIconQueue.TryDequeue(out string? key))
+            {
+                string program = key[OwnIconKeyPrefix.Length..];
+                int iconIndex = await Task.Run(() => ShellIcons.FindFileIconIndex(program));
+                if (Disposing || IsDisposed)
+                    return;
+
+                queuedOwnIcons.Remove(key);
+                ownIconIndexes[key] = iconIndex;
+                bool replaced = false;
+                // The image list in use now, which may have been made while the file was read (another DPI,
+                // another folder's previews).
+                if (entryImages is { } small && small.Images.IndexOfKey(key) is var index and >= 0 &&
+                    ShellIcons.LoadIndex(iconIndex, small.ImageSize.Width) is { } smallIcon)
+                {
+                    using (smallIcon)
+                    using (Bitmap padded = CreatePaddedIcon(small.ImageSize, smallIcon))
+                        small.Images[index] = padded;
+                    replaced = true;
+                }
+                if (thumbnailImages is { } large && large.Images.IndexOfKey(key) is var largeIndex and >= 0 &&
+                    ShellIcons.LoadIndex(iconIndex, large.ImageSize.Width) is { } largeIcon)
+                {
+                    using (largeIcon)
+                    using (Bitmap scaled = CreateLargeIcon(large.ImageSize.Width, largeIcon))
+                        large.Images[largeIndex] = scaled;
+                    replaced = true;
+                }
+                if (replaced)
+                    files.Invalidate();
+            }
+        }
+        finally
+        {
+            loadingOwnIcons = false;
         }
     }
 
@@ -1053,17 +1126,21 @@ internal sealed class ExplorerTab : TabPage
             if (images.Images.ContainsKey(key))
                 continue;
 
-            using Bitmap? icon = LoadKeyIcon(key, size);
-            using var bitmap = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (Graphics graphics = Graphics.FromImage(bitmap))
-            {
-                if (icon is not null)
-                    graphics.DrawImage(icon, new Rectangle(0, 0, size, size));
-                else
-                    graphics.DrawIcon(SystemIcons.Application, new Rectangle(0, 0, size, size));
-            }
+            using Bitmap? icon = LoadListIcon(key, size);
+            using Bitmap bitmap = CreateLargeIcon(size, icon);
             images.Images.Add(key, bitmap);
         }
+    }
+
+    private static Bitmap CreateLargeIcon(int size, Bitmap? icon)
+    {
+        var bitmap = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        if (icon is not null)
+            graphics.DrawImage(icon, new Rectangle(0, 0, size, size));
+        else
+            graphics.DrawIcon(SystemIcons.Application, new Rectangle(0, 0, size, size));
+        return bitmap;
     }
 
     private void CancelThumbnails()
@@ -1128,17 +1205,21 @@ internal sealed class ExplorerTab : TabPage
     // The icon is already at the image width; it is only centred vertically in the taller row.
     private static void AddPaddedIcon(ImageList images, string key, Bitmap? icon)
     {
-        Size size = images.ImageSize;
-        using var bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using (Graphics graphics = Graphics.FromImage(bitmap))
-        {
-            int top = (size.Height - size.Width) / 2;
-            if (icon is not null)
-                graphics.DrawImage(icon, new Rectangle(0, top, size.Width, size.Width));
-            else
-                graphics.DrawIcon(SystemIcons.Application, new Rectangle(0, top, size.Width, size.Width));
-        }
+        using Bitmap bitmap = CreatePaddedIcon(images.ImageSize, icon);
         images.Images.Add(key, bitmap);
+    }
+
+    // The icon centred vertically in a row-high image.
+    private static Bitmap CreatePaddedIcon(Size size, Bitmap? icon)
+    {
+        var bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        int top = (size.Height - size.Width) / 2;
+        if (icon is not null)
+            graphics.DrawImage(icon, new Rectangle(0, top, size.Width, size.Width));
+        else
+            graphics.DrawIcon(SystemIcons.Application, new Rectangle(0, top, size.Width, size.Width));
+        return bitmap;
     }
 
     internal void GoUp()

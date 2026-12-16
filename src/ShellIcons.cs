@@ -31,6 +31,13 @@ internal static class ShellIcons
         return result != 0 ? LoadImage(info.IconIndex, size) : null;
     }
 
+    // The slow part of LoadFile, which opens the file, and safe off the UI thread: the file's place in the
+    // system image list, or -1. LoadIndex then draws it, on the UI thread that uses the image list.
+    internal static int FindFileIconIndex(string path) =>
+        SHGetFileInfo(path, 0, out FileIconInfo info, (uint)Marshal.SizeOf<FileIconInfo>(), SystemIndex) != 0 ? info.IconIndex : -1;
+
+    internal static Bitmap? LoadIndex(int index, int size) => index >= 0 ? LoadImage(index, size) : null;
+
     internal static Bitmap? LoadFileType(string fileName, int size)
     {
         // Ask for the registered type icon without opening the file.
