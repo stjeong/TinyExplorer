@@ -32,6 +32,7 @@ internal sealed class ExplorerForm : Form
     private readonly ToolStripMenuItem closeOtherTabs = new("Close other tabs");
     private readonly ToolStripItem[] tabMenuItems;
     private ExplorerTab? menuTab;
+    private readonly ToolStripMenuItem darkTheme = new("다크 테마");
     private readonly CaptionButton minimizeButton = new(CaptionButton.Kind.Minimize);
     private readonly CaptionButton maximizeButton = new(CaptionButton.Kind.Maximize);
     private readonly CaptionButton closeButton = new(CaptionButton.Kind.Close);
@@ -150,11 +151,7 @@ internal sealed class ExplorerForm : Form
             Location = start;
         }
         // The tab header row is the title bar, so the form behind it shows the title bar colour.
-        BackColor = ExplorerColors.TitleBar;
-        ForeColor = ExplorerColors.Text;
-        status.BackColor = ExplorerColors.Surface;
         status.SizingGrip = false;
-        navigationBar.BackColor = ExplorerColors.Chrome;
         navigationBar.Dock = DockStyle.None;
         navigationBar.AutoSize = false;
 
@@ -179,6 +176,8 @@ internal sealed class ExplorerForm : Form
         }));
         var view = new ToolStripMenuItem("보기");
         view.DropDownItems.Add(new ToolStripMenuItem("새로 고침", null, (_, _) => ActiveTab?.RefreshCurrentView(), Keys.F5));
+        darkTheme.Click += (_, _) => windows.SetDarkTheme(!ExplorerColors.DarkTheme);
+        view.DropDownItems.Add(darkTheme);
         view.DropDownItems.Add(new ToolStripMenuItem("설정", null, (_, _) => ShowSettings()));
         var help = new ToolStripMenuItem("도움말");
         updateItem.Click += async (_, _) => await CheckForUpdateAsync();
@@ -242,7 +241,6 @@ internal sealed class ExplorerForm : Form
 
         statusText.Spring = true;
         statusText.TextAlign = ContentAlignment.MiddleLeft;
-        updateText.ForeColor = ExplorerColors.Accent;
         updateText.IsLink = false;
         status.Items.AddRange([statusText, updateText]);
         Controls.AddRange([tabs, status]);
@@ -308,6 +306,43 @@ internal sealed class ExplorerForm : Form
         };
         layoutMenu.Closed += (_, _) => SetLayoutLabelHover(layoutLabel.ClientRectangle.Contains(layoutLabel.PointToClient(MousePosition)));
         layoutLabel.Paint += (_, e) => DrawLayoutChevron(e.Graphics);
+        SetColors();
+    }
+
+    private void SetColors()
+    {
+        BackColor = ExplorerColors.TitleBar;
+        ForeColor = ExplorerColors.Text;
+        status.BackColor = ExplorerColors.Surface;
+        status.ForeColor = ExplorerColors.Text;
+        updateText.ForeColor = ExplorerColors.Accent;
+        navigationBar.BackColor = ExplorerColors.Chrome;
+        foreach (NavigationButton button in navigationButtons.Controls.OfType<NavigationButton>())
+            button.BackColor = ExplorerColors.Chrome;
+        foreach (CaptionButton button in new[] { minimizeButton, maximizeButton, closeButton })
+            button.BackColor = ExplorerColors.TitleBar;
+        foreach (TextBox input in new[] { address, fileFilter, fileSearch })
+        {
+            input.BackColor = ExplorerColors.Surface;
+            input.ForeColor = ExplorerColors.Text;
+            if (input.Parent is { } field)
+                field.BackColor = ExplorerColors.Surface;
+        }
+        SetAddressLabelHover(false);
+        SetLayoutLabelHover(false);
+        darkTheme.Checked = ExplorerColors.DarkTheme;
+    }
+
+    // Recolours the open window after the light or dark theme was chosen.
+    internal void ApplyTheme()
+    {
+        SetColors();
+        ExplorerColors.ApplyWindowFrame(this);
+        foreach (TextBox input in new[] { address, fileFilter, fileSearch })
+            ExplorerColors.ApplyEditTheme(input);
+        foreach (ExplorerTab tab in tabs.Pages)
+            tab.ApplyTheme();
+        Invalidate(invalidateChildren: true);
     }
 
     // A "v" in the label's right padding, in its text colour.
@@ -338,15 +373,13 @@ internal sealed class ExplorerForm : Form
         var field = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 1, RowCount = 1, BackColor = ExplorerColors.Surface
+            ColumnCount = 1, RowCount = 1
         };
         field.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         field.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         input.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         input.AutoSize = false;
         input.BorderStyle = BorderStyle.None;
-        input.BackColor = ExplorerColors.Surface;
-        input.ForeColor = ExplorerColors.Text;
         input.Margin = Padding.Empty;
         field.Controls.Add(input, 0, 0);
         field.Paint += (_, e) => ControlPaint.DrawBorder(e.Graphics, field.ClientRectangle,
@@ -506,6 +539,7 @@ internal sealed class ExplorerForm : Form
         SetWindowPos(Handle, 0, 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010);
         // Cut items stay dimmed only while the clipboard still holds them.
         AddClipboardFormatListener(Handle);
+        ExplorerColors.ApplyWindowFrame(this);
         if (MainWindow is not null)
         {
             // The title bar's right-click menu is the system menu.
@@ -853,7 +887,8 @@ internal sealed class ExplorerForm : Form
         var position = new WindowPosition(location.X, location.Y);
         return new ExplorerSession(states, tabs.SelectedIndex, fontSize, hideHiddenItems,
             new Dictionary<string, FolderSort>(folderSorts, StringComparer.OrdinalIgnoreCase),
-            lastFolderSortCleanup, position, [.. favorites], ColumnOrder: columnOrder);
+            lastFolderSortCleanup, position, [.. favorites], ColumnOrder: columnOrder,
+            DarkTheme: ExplorerColors.DarkTheme);
     }
 
     private void CleanFolderSorts()

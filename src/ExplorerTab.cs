@@ -74,7 +74,6 @@ internal sealed class ExplorerTab : TabPage
     private readonly Label emptyFolder = new()
     {
         Text = "This folder is empty.",
-        ForeColor = SystemColors.GrayText,
         AutoSize = true,
         Visible = false
     };
@@ -217,15 +216,11 @@ internal sealed class ExplorerTab : TabPage
         CutMarks.Changed += OnCutMarksChanged;
         StartMenuApp.Prefetch(UNote);
         Text = ThisPc;
-        BackColor = ExplorerColors.Surface;
-        split.BackColor = ExplorerColors.Border;
-        split.Panel1.BackColor = tree.BackColor = ExplorerColors.Sidebar;
-        split.Panel2.BackColor = files.BackColor = ExplorerColors.Surface;
-        tree.ForeColor = files.ForeColor = ExplorerColors.Text;
-        tree.HandleCreated += (_, _) => ApplyExplorerTheme(tree);
+        SetColors();
+        tree.HandleCreated += (_, _) => ExplorerColors.ApplyExplorerTheme(tree);
         files.HandleCreated += (_, _) =>
         {
-            ApplyExplorerTheme(files);
+            ExplorerColors.ApplyExplorerTheme(files);
             ListViewSortHeader.Set(files, files.ListViewItemSorter is null ? null : entrySorter.Sort);
         };
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
@@ -1912,11 +1907,47 @@ internal sealed class ExplorerTab : TabPage
         }
     }
 
-    private static void ApplyExplorerTheme(Control control) =>
-        SetWindowTheme(control.Handle, SystemInformation.HighContrast ? null : "Explorer", null);
+    private void SetColors()
+    {
+        BackColor = ExplorerColors.Surface;
+        split.BackColor = ExplorerColors.Border;
+        split.Panel1.BackColor = tree.BackColor = ExplorerColors.Sidebar;
+        split.Panel2.BackColor = files.BackColor = ExplorerColors.Surface;
+        tree.ForeColor = files.ForeColor = ExplorerColors.Text;
+        emptyFolder.ForeColor = ExplorerColors.SecondaryText;
+    }
 
-    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern int SetWindowTheme(nint window, string? subAppName, string? subIdList);
+    // Recolours the tab after the light or dark theme was chosen, keeping its rows, selection and scrolling.
+    internal void ApplyTheme()
+    {
+        SetColors();
+        driveOverview.ApplyTheme();
+        if (tree.IsHandleCreated)
+            ExplorerColors.ApplyExplorerTheme(tree);
+        if (files.IsHandleCreated)
+            ExplorerColors.ApplyExplorerTheme(files);
+        foreach (TreeNode node in EnumerateTreeNodes().Where(node => !node.ForeColor.IsEmpty))
+            node.ForeColor = ExplorerColors.EncryptedText;
+        files.BeginUpdate();
+        try
+        {
+            foreach (ListViewItem row in folderRows)
+                SetRowColors(row);
+        }
+        finally
+        {
+            files.EndUpdate();
+        }
+    }
+
+    private static void SetRowColors(ListViewItem row)
+    {
+        if (row.Tag is not FileSystemInfo entry)
+            return;
+        row.SubItems[1].ForeColor = row.SubItems[2].ForeColor = ExplorerColors.SecondaryText;
+        // Color.Empty goes back to the list's own text colour.
+        row.ForeColor = IsEncrypted(entry) ? ExplorerColors.EncryptedText : Color.Empty;
+    }
 
     private IEnumerable<TreeNode> DriveNodes => tree.Nodes.Cast<TreeNode>()
         .Where(node => node != thisPcNode && node != directRoot);

@@ -779,7 +779,7 @@ internal sealed class ExplorerTabs : TabControl
 
         Color textColor = pressed ? SystemColors.HighlightText : hovered ? ExplorerColors.SelectionText : ExplorerColors.Text;
         Color starColor = favoriteCount > 0 && !SystemInformation.HighContrast && !pressed
-            ? Color.FromArgb(163, 102, 12) : textColor;
+            ? ExplorerColors.Star : textColor;
         int radius = Px(8);
         int centerX = bounds.Left + Px(12);
         int centerY = bounds.Top + bounds.Height / 2;

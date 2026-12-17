@@ -21,14 +21,22 @@ internal sealed class DriveOverview : Panel
     {
         Dock = DockStyle.Fill;
         AutoScroll = true;
-        BackColor = SystemColors.Window;
-        ForeColor = SystemColors.WindowText;
+        ApplyTheme();
         AccessibleName = "드라이브 사용량";
         rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         Controls.Add(rows);
         // A click beside the rows clears the selection, as in a list.
         MouseDown += (_, _) => SelectRow(null);
         rows.MouseDown += (_, _) => SelectRow(null);
+    }
+
+    internal void ApplyTheme()
+    {
+        BackColor = ExplorerColors.Surface;
+        ForeColor = ExplorerColors.Text;
+        foreach (DriveRow row in rows.Controls.OfType<DriveRow>())
+            row.UpdateColors();
+        Invalidate(invalidateChildren: true);
     }
 
     internal async Task LoadDrivesAsync(string[] paths)
@@ -236,7 +244,7 @@ internal sealed class DriveOverview : Panel
             UpdateColors();
         }
 
-        private void UpdateColors()
+        internal void UpdateColors()
         {
             Color background = selected ? ExplorerColors.Pressed : hovered ? ExplorerColors.Hover : ExplorerColors.Surface;
             BackColor = background;
@@ -291,14 +299,16 @@ internal sealed class DriveOverview : Panel
 
             int trackWidth = Math.Clamp((int)Math.Round(ClientSize.Width * relativeCapacity), 1, ClientSize.Width);
             var track = new Rectangle(0, 0, trackWidth, ClientSize.Height);
-            e.Graphics.FillRectangle(SystemBrushes.ControlLight, track);
+            using (var empty = new SolidBrush(ExplorerColors.Pick(SystemColors.ControlLight, SystemColors.ControlLight, 0x3A3A3A)))
+                e.Graphics.FillRectangle(empty, track);
             int usedWidth = (int)Math.Round(trackWidth * usedFraction);
             if (usedWidth > 0)
             {
                 using var fill = new SolidBrush(lowSpace ? Red : Blue);
                 e.Graphics.FillRectangle(fill, 0, 0, usedWidth, ClientSize.Height);
             }
-            ControlPaint.DrawBorder(e.Graphics, track, SystemColors.ControlDark, ButtonBorderStyle.Solid);
+            ControlPaint.DrawBorder(e.Graphics, track,
+                ExplorerColors.Pick(SystemColors.ControlDark, SystemColors.ControlDark, 0x5A5A5A), ButtonBorderStyle.Solid);
         }
 
         protected override void OnResize(EventArgs e)

@@ -269,6 +269,7 @@ internal sealed class ExplorerWindowContext : ApplicationContext
     internal void RestoreWindows(StartupInputMode? inputMode)
     {
         ExplorerSession? session = ExplorerSession.Read(ExplorerSession.StoragePath);
+        ExplorerColors.SetDarkTheme(session?.DarkTheme == true);
         restoring = true;
         if (session?.Windows is { Length: > 0 } savedWindows)
         {
@@ -343,6 +344,14 @@ internal sealed class ExplorerWindowContext : ApplicationContext
                 activeWindow = null;
             form.Close();
         }
+    }
+
+    internal void SetDarkTheme(bool dark)
+    {
+        ExplorerColors.SetDarkTheme(dark);
+        foreach (ExplorerForm form in windows)
+            form.ApplyTheme();
+        SaveSession();
     }
 
     internal void UpdateFavoriteCounts()

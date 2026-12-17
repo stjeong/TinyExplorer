@@ -15,7 +15,7 @@ internal sealed class GitDiffForm : Form
         BorderStyle = BorderStyle.None,
         ScrollBars = RichTextBoxScrollBars.ForcedBoth,
         DetectUrls = false,
-        BackColor = SystemColors.Window
+        BackColor = ExplorerColors.Surface
     };
     private readonly Button close = new() { DialogResult = DialogResult.Cancel, Size = Size.Empty, TabStop = false };
     private readonly string diff;
@@ -71,17 +71,16 @@ internal sealed class GitDiffForm : Form
 
     private static string BuildRtf(string source)
     {
-        bool highContrast = SystemInformation.HighContrast;
         var rtf = new StringBuilder();
         rtf.Append(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern Consolas;}}");
         rtf.Append(@"{\colortbl;");
         foreach (Color color in new[]
         {
-            highContrast ? SystemColors.WindowText : Color.FromArgb(30, 30, 30),   // 1 text
-            highContrast ? SystemColors.WindowText : Color.FromArgb(0, 110, 0),    // 2 added
-            highContrast ? SystemColors.WindowText : Color.FromArgb(170, 0, 0),    // 3 removed
-            highContrast ? SystemColors.WindowText : Color.FromArgb(0, 90, 170),   // 4 hunk
-            highContrast ? SystemColors.WindowText : Color.FromArgb(110, 110, 110), // 5 header
+            ExplorerColors.Pick(SystemColors.WindowText, Color.FromArgb(30, 30, 30), 0xE0E0E0),   // 1 text
+            ExplorerColors.Pick(SystemColors.WindowText, Color.FromArgb(0, 110, 0), 0x7CCF7C),    // 2 added
+            ExplorerColors.Pick(SystemColors.WindowText, Color.FromArgb(170, 0, 0), 0xFF8A80),    // 3 removed
+            ExplorerColors.Pick(SystemColors.WindowText, Color.FromArgb(0, 90, 170), 0x6CB8FF),   // 4 hunk
+            ExplorerColors.Pick(SystemColors.WindowText, Color.FromArgb(110, 110, 110), 0x9A9A9A), // 5 header
         })
             rtf.Append($@"\red{color.R}\green{color.G}\blue{color.B};");
         rtf.Append('}');

@@ -11,8 +11,8 @@ internal sealed class CaptionButton : Control
     private static readonly Color CloseHover = Color.FromArgb(196, 43, 28);
     private static readonly Color ClosePressed = Color.FromArgb(200, 64, 49);
     // A shade darker than the title bar, which is darker than the address bar where the other buttons sit.
-    private static Color CaptionHover => SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(214, 214, 214);
-    private static Color CaptionPressed => SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(200, 200, 200);
+    private static Color CaptionHover => ExplorerColors.Pick(SystemColors.Highlight, Color.FromArgb(214, 214, 214), 0x3A3A3A);
+    private static Color CaptionPressed => ExplorerColors.Pick(SystemColors.Highlight, Color.FromArgb(200, 200, 200), 0x484848);
     private readonly Kind kind;
     private Font? glyphFont;
     private bool hovered;
