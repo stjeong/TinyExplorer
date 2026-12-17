@@ -9,17 +9,13 @@ internal static class ShellPaste
 {
     private static readonly Guid SFUIObjectHandler = new("3981E225-F559-11D3-8E3A-00C04F6837D5"); // BHID_SFUIObject
 
-    internal static bool ClipboardHasVirtualFiles()
-    {
-        try
-        {
-            return Clipboard.ContainsData("FileGroupDescriptorW") || Clipboard.ContainsData("FileGroupDescriptor");
-        }
-        catch (ExternalException)
-        {
-            return false;
-        }
-    }
+    internal static bool ClipboardHasVirtualFiles() =>
+        Clipboard.ContainsData("FileGroupDescriptorW") || Clipboard.ContainsData("FileGroupDescriptor");
+
+    // Whether the clipboard holds a list of files on this PC. Clipboard.GetFileDropList also answers with the path
+    // in FileNameW, which in a copy made over Remote Desktop is a path on the other PC.
+    internal static bool ClipboardHasFileList() =>
+        Clipboard.GetDataObject()?.GetDataPresent(DataFormats.FileDrop, autoConvert: false) == true;
 
     internal static void PasteInto(string folderPath, nint owner)
     {

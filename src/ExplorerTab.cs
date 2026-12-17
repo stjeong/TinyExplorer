@@ -14,6 +14,7 @@ internal enum ListLayout { Details, Thumbnails }
 internal sealed class ExplorerTab : TabPage
 {
     private const string FolderImageKey = "folder";
+    private const string SharedFolderImageKey = "folder:shared"; // a folder Syncthing shares
     private const string ThisPc = "This PC";
     private const int FolderBatchSize = 200;
     private static readonly string[] FileSizeUnits = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
@@ -261,6 +262,7 @@ internal sealed class ExplorerTab : TabPage
         this.folderLayouts = folderLayouts;
         this.favorites = favorites;
         CutMarks.Changed += OnCutMarksChanged;
+        SyncthingFolders.Changed += UpdateSharedFolderIcons;
         StartMenuApp.Prefetch(UNote);
         Text = ThisPc;
         SetColors();
@@ -926,6 +928,7 @@ internal sealed class ExplorerTab : TabPage
             CancelThumbnails();
             mediaTimer.Dispose();
             CutMarks.Changed -= OnCutMarksChanged;
+            SyncthingFolders.Changed -= UpdateSharedFolderIcons;
         }
         base.Dispose(disposing);
         if (disposing)
@@ -956,6 +959,9 @@ internal sealed class ExplorerTab : TabPage
         _ = images.Handle;
         using (Bitmap? folder = ShellIcons.LoadFolder(iconSize))
             AddPaddedIcon(images, FolderImageKey, folder);
+        // Always there for the tree, whose nodes can become shared at any time.
+        using (Bitmap? shared = SyncthingFolders.LoadIcon(iconSize))
+            AddPaddedIcon(images, SharedFolderImageKey, shared);
         AddFileTypeIcons(images, files.Items.Cast<ListViewItem>());
         tree.ImageList = images;
         tree.ItemHeight = rowHeight;
@@ -1095,12 +1101,44 @@ internal sealed class ExplorerTab : TabPage
     private static string ThumbnailKey(FileInfo file) =>
         $"{ThumbnailKeyPrefix}{file.LastWriteTimeUtc.Ticks}|{file.FullName}";
 
-    private static string TypeKey(FileSystemInfo entry) => entry is FileInfo file ? IconKey(file) : FolderImageKey;
+    private static string TypeKey(FileSystemInfo entry) => entry is FileInfo file ? IconKey(file) : FolderKey(entry.FullName);
+
+    private static string FolderKey(string path) => SyncthingFolders.Contains(path) ? SharedFolderImageKey : FolderImageKey;
+
+    private static void SetNodeIcon(TreeNode node, string path)
+    {
+        string key = FolderKey(path);
+        if ((node.ImageKey.Length == 0 ? FolderImageKey : node.ImageKey) != key)
+            node.ImageKey = node.SelectedImageKey = key;
+    }
+
+    // Only the nodes and rows whose icon differs are touched.
+    private void UpdateSharedFolderIcons()
+    {
+        foreach (TreeNode node in EnumerateTreeNodes())
+        {
+            if (node.Tag is string path && node != thisPcNode)
+                SetNodeIcon(node, path);
+        }
+
+        var changed = new List<ListViewItem>();
+        foreach (ListViewItem row in folderRows)
+        {
+            if (row.Tag is DirectoryInfo folder && row.ImageKey != FolderKey(folder.FullName))
+            {
+                row.ImageKey = FolderKey(folder.FullName);
+                changed.Add(row);
+            }
+        }
+        AddLargeIcons(changed);
+    }
 
     private static Bitmap? LoadKeyIcon(string key, int size)
     {
         if (key == FolderImageKey)
             return ShellIcons.LoadFolder(size);
+        if (key == SharedFolderImageKey)
+            return SyncthingFolders.LoadIcon(size);
         if (key.StartsWith(ThumbnailKeyPrefix, StringComparison.Ordinal))
             key = "file" + Path.GetExtension(key);
         return key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal)
@@ -1362,7 +1400,7 @@ internal sealed class ExplorerTab : TabPage
     {
         var row = new ListViewItem(
             [entry.Name, file is null ? "" : FormatFileSize(file.Length), entry.LastWriteTime.ToString("g")],
-            file is null ? FolderImageKey : IconKey(file))
+            TypeKey(entry))
         {
             Tag = entry,
             UseItemStyleForSubItems = false
@@ -1796,6 +1834,7 @@ internal sealed class ExplorerTab : TabPage
                 string path = (string)node.Tag!;
                 string updated = newPath + path[oldPath.Length..];
                 node.Tag = updated;
+                SetNodeIcon(node, updated);
                 if (node == directRoot)
                     node.Text = updated;
                 else if (path.Length == oldPath.Length)
@@ -2539,6 +2578,7 @@ internal sealed class ExplorerTab : TabPage
     private static TreeNode CreateNode(string name, string path)
     {
         var node = new TreeNode(name) { Tag = path };
+        SetNodeIcon(node, path);
         node.Nodes.Add(new TreeNode());
         return node;
     }

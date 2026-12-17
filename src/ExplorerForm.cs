@@ -226,7 +226,11 @@ internal sealed class ExplorerForm : Form
         StartMenuApp.Changed += OnStartMenuAppChanged;
         HandleCreated += (_, _) => UpdateUNoteButton();
         // Coming back to the window searches again (at most every 30 seconds), so installing or removing uNote shows.
-        Activated += (_, _) => StartMenuApp.Prefetch(StartMenuApp.UNote);
+        Activated += (_, _) =>
+        {
+            StartMenuApp.Prefetch(StartMenuApp.UNote);
+            SyncthingFolders.Refresh();
+        };
         navigationBar.Controls.Add(navigationButtons, 0, 0);
         navigationBar.Controls.Add(layoutLabel, 1, 0);
         navigationBar.Controls.Add(addressLabel, 2, 0);
@@ -1125,10 +1129,10 @@ internal sealed class ExplorerForm : Form
         try
         {
             string[] sources = Clipboard.GetFileDropList().OfType<string>().ToArray();
-            // Paths that are not on this PC, such as the FileNameW path of a copy made on the other side of a
-            // Remote Desktop connection, come with the virtual files that hold their contents.
-            if (sources.Length > 0 && !sources.Any(source => File.Exists(source) || Directory.Exists(source)) &&
-                ShellPaste.ClipboardHasVirtualFiles())
+            // A path from the other side of a Remote Desktop connection comes with virtual files that hold the
+            // contents. Paste those even when this PC has a file at the same path: that is another file.
+            if (sources.Length > 0 && ShellPaste.ClipboardHasVirtualFiles() && (!ShellPaste.ClipboardHasFileList() ||
+                !sources.Any(source => File.Exists(source) || Directory.Exists(source))))
                 sources = [];
             if (sources.Length == 0 && ShellPaste.ClipboardHasVirtualFiles())
             {
@@ -1143,6 +1147,12 @@ internal sealed class ExplorerForm : Form
                     // The shell refuses some of these clipboards (DV_E_FORMATETC); read the files ourselves.
                     _ = PasteVirtualFilesAsync(destination);
                 }
+                return;
+            }
+
+            if (sources.Length == 0)
+            {
+                ActiveTab?.ShowNotice("클립보드에 붙여넣을 파일이 없습니다.");
                 return;
             }
 
@@ -1207,7 +1217,10 @@ internal sealed class ExplorerForm : Form
         {
             VirtualFilePaste.Entry[]? entries = VirtualFilePaste.ReadEntries();
             if (entries is null || entries.Length == 0)
+            {
+                tab?.ShowNotice("붙여넣기 실패: 클립보드에서 파일 목록을 읽을 수 없습니다.");
                 return;
+            }
 
             var existing = entries.Where(entry => !entry.IsDirectory &&
                 File.Exists(VirtualFilePaste.TargetPath(destination, entry))).ToArray();
@@ -1235,7 +1248,7 @@ internal sealed class ExplorerForm : Form
                     page.RefreshCurrentView(created);
             }
         }
-        catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) // nobody awaits this task, so an error not shown here would be lost
         {
             tab?.ShowNotice("붙여넣기 실패");
             if (!IsDisposed)
