@@ -643,6 +643,8 @@ internal sealed class ExplorerForm : Form
 
     private void StartDiskSpace(string shortcut)
     {
+        if (RunningProgram.BringToFront("DiskSpace"))
+            return;
         try
         {
             // Opening the shortcut keeps its own arguments and working folder.
@@ -695,6 +697,8 @@ internal sealed class ExplorerForm : Form
 
     private void StartUNote()
     {
+        if (RunningProgram.BringToFront(StartMenuApp.UNote))
+            return;
         if (StartMenuApp.Find(StartMenuApp.UNote) is not { } uNote)
         {
             UpdateUNoteButton();

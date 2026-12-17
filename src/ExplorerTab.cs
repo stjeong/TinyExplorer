@@ -127,9 +127,56 @@ internal sealed class ExplorerTab : TabPage
     private string? notice;
     internal string Status
     {
-        get => notice is null ? status : $"{notice}  |  {status}";
+        get
+        {
+            string text = notice is null ? status : $"{notice}  |  {status}";
+            return mediaInfo is null ? text : $"{text}  |  {mediaInfo}";
+        }
         private set => status = value;
     }
+    // Duration and codecs of the one video or audio file selected in the list; null for any other selection.
+    private string? mediaInfo;
+    private string? mediaPath;
+    private readonly System.Windows.Forms.Timer mediaTimer = new() { Interval = 150 };
+
+    // Called as the selection changes. The file is read once the selection rests, so moving through the list with
+    // the arrow keys does not open every file on the way.
+    private void QueueMediaInfo()
+    {
+        mediaTimer.Stop();
+        FileInfo? file = SelectedMediaFile();
+        if (file is not null && file.FullName == mediaPath)
+            return;
+
+        mediaPath = null;
+        if (mediaInfo is not null)
+        {
+            mediaInfo = null;
+            FolderProgressChanged?.Invoke();
+        }
+        if (file is not null)
+            mediaTimer.Start();
+    }
+
+    private FileInfo? SelectedMediaFile() =>
+        CanSearch && files.SelectedIndices.Count == 1 && files.SelectedItems[0].Tag is FileInfo file && MediaInfo.IsMedia(file)
+            ? file : null;
+
+    private async Task ShowMediaInfoAsync()
+    {
+        mediaTimer.Stop();
+        if (SelectedMediaFile()?.FullName is not { } path)
+            return;
+
+        mediaPath = path;
+        string? info = await Task.Run(() => MediaInfo.Read(path));
+        if (Disposing || IsDisposed || mediaPath != path)
+            return;
+        mediaInfo = info;
+        if (info is not null)
+            FolderProgressChanged?.Invoke();
+    }
+
     private readonly HashSet<string> busyRepositories = new(StringComparer.OrdinalIgnoreCase);
     internal bool CanSearch => tree.SelectedNode is { Tag: string } node && node != thisPcNode;
     internal bool IsThisPc => tree.SelectedNode == thisPcNode;
@@ -223,6 +270,8 @@ internal sealed class ExplorerTab : TabPage
             ExplorerColors.ApplyExplorerTheme(files);
             ListViewSortHeader.Set(files, files.ListViewItemSorter is null ? null : entrySorter.Sort);
         };
+        files.SelectedIndexChanged += (_, _) => QueueMediaInfo();
+        mediaTimer.Tick += (_, _) => _ = ShowMediaInfoAsync();
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
         files.Columns.Add("이름");
         files.Columns.Add("크기", 100, HorizontalAlignment.Right);
@@ -875,6 +924,7 @@ internal sealed class ExplorerTab : TabPage
         {
             CancelFolderLoad();
             CancelThumbnails();
+            mediaTimer.Dispose();
             CutMarks.Changed -= OnCutMarksChanged;
         }
         base.Dispose(disposing);
@@ -2051,6 +2101,11 @@ internal sealed class ExplorerTab : TabPage
             notice = null;
         }
         CancelFolderLoad();
+        if (!refreshOnly)
+        {
+            mediaTimer.Stop();
+            mediaInfo = mediaPath = null;
+        }
         bool showDrives = node == thisPcNode;
         string path = (string)node.Tag!;
         RecordHistory(path);
@@ -2178,6 +2233,7 @@ internal sealed class ExplorerTab : TabPage
                 RestoreFileSelection(saved);
             }
             Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개";
+            QueueMediaInfo();
             emptyFolder.Visible = folderRows.Count == 0;
             PositionEmptyFolderMessage();
         }
