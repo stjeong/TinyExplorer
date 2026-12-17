@@ -1707,8 +1707,9 @@ internal sealed class ExplorerTab : TabPage
         if (!CanSearch || !files.Focus())
             return;
 
+        // An entry already named for the folder being read keeps its place over the first row.
         if (folderLoad is not null)
-            selectFirstAfterLoad = true;
+            selectFirstAfterLoad = selectionAfterLoad is null;
         else
             SelectFirstFileRow();
     }

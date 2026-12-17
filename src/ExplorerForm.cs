@@ -789,11 +789,45 @@ internal sealed class ExplorerForm : Form
 
     private void ShowAbout()
     {
-        MessageBox.Show(this,
-            $"TinyExplorer v{AppVersion}\n\nWindows용 탭 기반 파일 탐색기입니다.\n" +
-            "여러 폴더를 탭으로 열고, 즐겨 찾기를 등록하거나 파일 이름을 검색할 수 있습니다.\n" +
-            "현재 폴더의 변경 사항은 목록에 자동으로 반영됩니다.",
-            "TinyExplorer 정보", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        string program = Environment.ProcessPath ?? Application.ExecutablePath;
+        using (var about = new AboutForm(AppVersion, program, Font))
+        {
+            about.ShowDialog(this);
+            if (!about.OpenFolderRequested)
+                return;
+        }
+        OpenProgramFolder(program);
+    }
+
+    // Shows the program's folder in a tab with the program selected, as "TinyExplorer.exe --add" does, or in
+    // Windows Explorer when this app cannot read the folder.
+    private void OpenProgramFolder(string program)
+    {
+        string folder = Path.GetDirectoryName(program)!;
+        try
+        {
+            using (var entries = Directory.EnumerateFileSystemEntries(folder).GetEnumerator())
+                entries.MoveNext();
+            windows.OpenFolderTab(program);
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Windows Explorer gets a try below.
+        }
+
+        try
+        {
+            var explorer = new ProcessStartInfo(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"));
+            explorer.ArgumentList.Add(folder);
+            using var process = Process.Start(explorer);
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"폴더를 열 수 없습니다.\n{folder}\n{ex.Message}", "TinyExplorer 정보",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void OpenNewWindow()
