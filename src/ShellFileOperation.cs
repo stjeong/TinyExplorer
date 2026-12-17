@@ -24,10 +24,32 @@ internal static class ShellFileOperation
     internal static string[] Move(string[] paths, string destinationPath, nint owner) =>
         Transfer(paths, destinationPath, owner, move: true);
 
+    // The name for a copy made beside its original: "name - Copy.ext", then "name - Copy (2).ext" and so on.
+    // Names already given out are in taken, and the new one is added to it.
+    private static string NameForCopy(string source, HashSet<string> taken)
+    {
+        string folder = Path.GetDirectoryName(source)!;
+        string name = Path.GetFileName(source);
+        // A folder's name has no extension, and neither has a name such as .gitignore.
+        string extension = Directory.Exists(source) ? "" : Path.GetExtension(name);
+        if (extension.Length == name.Length)
+            extension = "";
+        string stem = name[..^extension.Length] + " - Copy";
+        for (int number = 1; ; number++)
+        {
+            string candidate = (number == 1 ? stem : $"{stem} ({number})") + extension;
+            if (!Path.Exists(Path.Combine(folder, candidate)) && taken.Add(candidate))
+                return candidate;
+        }
+    }
+
     private static string[] Transfer(string[] paths, string destinationPath, nint owner, bool move)
     {
         var result = new TransferResult(destinationPath);
         var operation = CreateOperation();
+        var copyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nativeNames = new List<nint>();
+        string target = Path.TrimEndingDirectorySeparator(destinationPath);
         try
         {
             var destination = CreateItem(destinationPath);
@@ -42,7 +64,17 @@ internal static class ShellFileOperation
                         if (move)
                             operation.MoveItem(item, destination, 0, result);
                         else
-                            operation.CopyItem(item, destination, 0, result);
+                        {
+                            // A copy into the folder the item is in gets a new name instead of a conflict.
+                            string source = Path.TrimEndingDirectorySeparator(path);
+                            nint name = 0;
+                            if (string.Equals(Path.GetDirectoryName(source), target, StringComparison.OrdinalIgnoreCase))
+                            {
+                                name = Marshal.StringToCoTaskMemUni(NameForCopy(source, copyNames));
+                                nativeNames.Add(name);
+                            }
+                            operation.CopyItem(item, destination, name, result);
+                        }
                     }
                     finally { Marshal.ReleaseComObject(item); }
                 }
@@ -50,7 +82,12 @@ internal static class ShellFileOperation
             }
             finally { Marshal.ReleaseComObject(destination); }
         }
-        finally { Marshal.ReleaseComObject(operation); }
+        finally
+        {
+            Marshal.ReleaseComObject(operation);
+            foreach (nint name in nativeNames)
+                Marshal.FreeCoTaskMem(name);
+        }
         return [.. result.Created];
     }
 

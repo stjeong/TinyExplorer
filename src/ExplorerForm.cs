@@ -853,7 +853,7 @@ internal sealed class ExplorerForm : Form
             ExplorerUpdate? update = await ExplorerUpdate.FindLatestAsync(installed, packaged);
             if (update is null)
             {
-                MessageBox.Show(this, "이미 최신 버전을 사용 중입니다.", "TinyExplorer 업데이트",
+                MessageForm.Show(this, "이미 최신 버전을 사용 중입니다.", "TinyExplorer 업데이트",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -861,7 +861,7 @@ internal sealed class ExplorerForm : Form
             string installNote = packaged
                 ? "Windows 관리자 승인 후 실행 중인 모든 TinyExplorer 창을 닫고 앱을 다시 실행합니다."
                 : "파일을 내려받은 뒤 실행 중인 모든 TinyExplorer 창을 닫고 업데이트한 후 앱을 다시 실행합니다.";
-            if (MessageBox.Show(this, $"TinyExplorer v{update.Version}으로 업데이트하시겠습니까?\n\n{installNote}",
+            if (MessageForm.Show(this, $"TinyExplorer v{update.Version}으로 업데이트하시겠습니까?\n\n{installNote}",
                     "TinyExplorer 업데이트", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                     MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
@@ -895,7 +895,7 @@ internal sealed class ExplorerForm : Form
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or
             UnauthorizedAccessException or Win32Exception or OperationCanceledException or JsonException or InvalidOperationException)
         {
-            MessageBox.Show(this, ex.Message, "업데이트 실패", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageForm.Show(this, ex.Message, "업데이트 실패", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
