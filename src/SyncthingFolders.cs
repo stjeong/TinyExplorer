@@ -89,29 +89,4 @@ internal static class SyncthingFolders
         }
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Syncthing");
     }
-
-    // The folder icon with a badge in its lower right corner: three joined dots, the usual sign for sharing.
-    internal static Bitmap? LoadIcon(int size)
-    {
-        if (ShellIcons.LoadFolder(size) is not { } icon)
-            return null;
-
-        using Graphics graphics = Graphics.FromImage(icon);
-        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-        float badge = size * 0.62f;
-        graphics.TranslateTransform(size - badge, size - badge);
-        graphics.ScaleTransform(badge, badge);
-        using var ring = new SolidBrush(Color.White);
-        using var disc = new SolidBrush(Color.FromArgb(0, 120, 212));
-        graphics.FillEllipse(ring, 0, 0, 1, 1);
-        graphics.FillEllipse(disc, 0.07f, 0.07f, 0.86f, 0.86f);
-        using var line = new Pen(Color.White, 0.08f);
-        PointF left = new(0.32f, 0.5f), top = new(0.65f, 0.31f), bottom = new(0.65f, 0.69f);
-        graphics.DrawLine(line, left, top);
-        graphics.DrawLine(line, left, bottom);
-        foreach (PointF dot in new[] { left, top, bottom })
-            graphics.FillEllipse(ring, dot.X - 0.115f, dot.Y - 0.115f, 0.23f, 0.23f);
-        return icon;
-    }
 }

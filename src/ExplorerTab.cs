@@ -14,7 +14,9 @@ internal enum ListLayout { Details, Thumbnails }
 internal sealed class ExplorerTab : TabPage
 {
     private const string FolderImageKey = "folder";
-    private const string SharedFolderImageKey = "folder:shared"; // a folder Syncthing shares
+    // Folder icons with badges: "folder:git" for a git working tree, "folder:shared" for a folder Syncthing shares,
+    // "folder:git:shared" for both.
+    private const string FolderKeyPrefix = "folder:";
     private const string ThisPc = "This PC";
     private const int FolderBatchSize = 200;
     private static readonly string[] FileSizeUnits = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
@@ -262,7 +264,8 @@ internal sealed class ExplorerTab : TabPage
         this.folderLayouts = folderLayouts;
         this.favorites = favorites;
         CutMarks.Changed += OnCutMarksChanged;
-        SyncthingFolders.Changed += UpdateSharedFolderIcons;
+        SyncthingFolders.Changed += UpdateFolderIcons;
+        GitFolders.Changed += UpdateFolderIcons;
         StartMenuApp.Prefetch(UNote);
         Text = ThisPc;
         SetColors();
@@ -928,7 +931,8 @@ internal sealed class ExplorerTab : TabPage
             CancelThumbnails();
             mediaTimer.Dispose();
             CutMarks.Changed -= OnCutMarksChanged;
-            SyncthingFolders.Changed -= UpdateSharedFolderIcons;
+            SyncthingFolders.Changed -= UpdateFolderIcons;
+            GitFolders.Changed -= UpdateFolderIcons;
         }
         base.Dispose(disposing);
         if (disposing)
@@ -957,11 +961,12 @@ internal sealed class ExplorerTab : TabPage
         };
         // Create the native list so it copies each temporary bitmap as it is added.
         _ = images.Handle;
-        using (Bitmap? folder = ShellIcons.LoadFolder(iconSize))
-            AddPaddedIcon(images, FolderImageKey, folder);
-        // Always there for the tree, whose nodes can become shared at any time.
-        using (Bitmap? shared = SyncthingFolders.LoadIcon(iconSize))
-            AddPaddedIcon(images, SharedFolderImageKey, shared);
+        // Every folder icon is there for the tree, whose nodes can change their badges at any time.
+        foreach (string key in new[] { FolderImageKey, "folder:git", "folder:shared", "folder:git:shared" })
+        {
+            using Bitmap? folder = LoadKeyIcon(key, iconSize);
+            AddPaddedIcon(images, key, folder);
+        }
         AddFileTypeIcons(images, files.Items.Cast<ListViewItem>());
         tree.ImageList = images;
         tree.ItemHeight = rowHeight;
@@ -1103,7 +1108,14 @@ internal sealed class ExplorerTab : TabPage
 
     private static string TypeKey(FileSystemInfo entry) => entry is FileInfo file ? IconKey(file) : FolderKey(entry.FullName);
 
-    private static string FolderKey(string path) => SyncthingFolders.Contains(path) ? SharedFolderImageKey : FolderImageKey;
+    private static string FolderKey(string path) =>
+        (GitFolders.Contains(path), SyncthingFolders.Contains(path)) switch
+        {
+            (true, true) => "folder:git:shared",
+            (true, false) => "folder:git",
+            (false, true) => "folder:shared",
+            _ => FolderImageKey
+        };
 
     private static void SetNodeIcon(TreeNode node, string path)
     {
@@ -1113,7 +1125,7 @@ internal sealed class ExplorerTab : TabPage
     }
 
     // Only the nodes and rows whose icon differs are touched.
-    private void UpdateSharedFolderIcons()
+    private void UpdateFolderIcons()
     {
         foreach (TreeNode node in EnumerateTreeNodes())
         {
@@ -1137,8 +1149,8 @@ internal sealed class ExplorerTab : TabPage
     {
         if (key == FolderImageKey)
             return ShellIcons.LoadFolder(size);
-        if (key == SharedFolderImageKey)
-            return SyncthingFolders.LoadIcon(size);
+        if (key.StartsWith(FolderKeyPrefix, StringComparison.Ordinal))
+            return FolderIcons.Load(size, key.Contains(":git"), key.EndsWith(":shared", StringComparison.Ordinal));
         if (key.StartsWith(ThumbnailKeyPrefix, StringComparison.Ordinal))
             key = "file" + Path.GetExtension(key);
         return key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal)
@@ -2273,6 +2285,9 @@ internal sealed class ExplorerTab : TabPage
             }
             Status = $"파일 {folderRows.Count - folders.Count:N0}개  |  폴더 {folders.Count:N0}개";
             QueueMediaInfo();
+            // Each listing looks again, so a working tree made or removed since shows.
+            foreach (DirectoryInfo folder in folders)
+                GitFolders.Check(folder.FullName);
             emptyFolder.Visible = folderRows.Count == 0;
             PositionEmptyFolderMessage();
         }
@@ -2579,6 +2594,7 @@ internal sealed class ExplorerTab : TabPage
     {
         var node = new TreeNode(name) { Tag = path };
         SetNodeIcon(node, path);
+        GitFolders.Check(path);
         node.Nodes.Add(new TreeNode());
         return node;
     }
