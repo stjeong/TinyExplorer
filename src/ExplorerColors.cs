@@ -2,11 +2,19 @@ using System.Runtime.InteropServices;
 
 namespace TinyExplorer;
 
+// The theme chosen in the 보기 menu; Default follows DeskInfo's setting (DeskInfoTheme).
+internal enum ThemeChoice
+{
+    Default,
+    Light,
+    Dark
+}
+
 // Neutral colours close to Windows 11 File Explorer's light and dark looks; high contrast falls back to system
 // colours in both.
 internal static class ExplorerColors
 {
-    // The theme the user chose, for every window of the app.
+    // The theme in use, for every window of the app.
     internal static bool DarkTheme { get; private set; }
     internal static bool IsDark => DarkTheme && !SystemInformation.HighContrast;
 

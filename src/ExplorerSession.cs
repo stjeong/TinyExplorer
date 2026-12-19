@@ -6,7 +6,8 @@ internal sealed record ExplorerSession(
     TreeState?[] Tabs, int SelectedIndex, int FontSize = ExplorerForm.DefaultFontSize, bool HideHiddenItems = true,
     Dictionary<string, FolderSort>? FolderSorts = null, DateOnly? LastFolderSortCleanup = null,
     WindowPosition? WindowPosition = null, string[]? Favorites = null, ExplorerSession[]? Windows = null,
-    int[]? ColumnOrder = null, int? MainWindow = null, bool DarkTheme = false) // MainWindow: for a detached window, its main window's place in Windows
+    int[]? ColumnOrder = null, int? MainWindow = null, bool DarkTheme = false, // MainWindow: for a detached window, its main window's place in Windows
+    ThemeChoice? Theme = null) // DarkTheme: the theme in use; Theme: the one chosen, missing in sessions saved before it
 {
     internal static string StoragePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

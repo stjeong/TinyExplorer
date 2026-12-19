@@ -32,7 +32,9 @@ internal sealed class ExplorerForm : Form
     private readonly ToolStripMenuItem closeOtherTabs = new("Close other tabs");
     private readonly ToolStripItem[] tabMenuItems;
     private ExplorerTab? menuTab;
-    private readonly ToolStripMenuItem darkTheme = new("다크 테마");
+    private readonly ToolStripMenuItem lightTheme = new("Light");
+    private readonly ToolStripMenuItem darkTheme = new("Dark");
+    private readonly ToolStripMenuItem defaultTheme = new("기본") { ToolTipText = "DeskInfo의 다크 테마 설정을 따릅니다." };
     private readonly CaptionButton minimizeButton = new(CaptionButton.Kind.Minimize);
     private readonly CaptionButton maximizeButton = new(CaptionButton.Kind.Maximize);
     private readonly CaptionButton closeButton = new(CaptionButton.Kind.Close);
@@ -176,8 +178,10 @@ internal sealed class ExplorerForm : Form
         }));
         var view = new ToolStripMenuItem("보기");
         view.DropDownItems.Add(new ToolStripMenuItem("새로 고침", null, (_, _) => ActiveTab?.RefreshCurrentView(), Keys.F5));
-        darkTheme.Click += (_, _) => windows.SetDarkTheme(!ExplorerColors.DarkTheme);
-        view.DropDownItems.Add(darkTheme);
+        lightTheme.Click += (_, _) => windows.SetThemeChoice(ThemeChoice.Light);
+        darkTheme.Click += (_, _) => windows.SetThemeChoice(ThemeChoice.Dark);
+        defaultTheme.Click += (_, _) => windows.SetThemeChoice(ThemeChoice.Default);
+        view.DropDownItems.Add(new ToolStripMenuItem("테마", null, lightTheme, darkTheme, defaultTheme));
         view.DropDownItems.Add(new ToolStripMenuItem("설정", null, (_, _) => ShowSettings()));
         var help = new ToolStripMenuItem("도움말");
         updateItem.Click += async (_, _) => await CheckForUpdateAsync();
@@ -334,7 +338,9 @@ internal sealed class ExplorerForm : Form
         }
         SetAddressLabelHover(false);
         SetLayoutLabelHover(false);
-        darkTheme.Checked = ExplorerColors.DarkTheme;
+        lightTheme.Checked = windows.ThemeChoice == ThemeChoice.Light;
+        darkTheme.Checked = windows.ThemeChoice == ThemeChoice.Dark;
+        defaultTheme.Checked = windows.ThemeChoice == ThemeChoice.Default;
     }
 
     // Recolours the open window after the light or dark theme was chosen.
@@ -480,6 +486,12 @@ internal sealed class ExplorerForm : Form
         if (m.Msg == SystemCommand && ((int)m.WParam & 0xFFF0) == KeyMenu && m.LParam == 0 && ImagePreview.SuppressKeyMenu)
             return;
 
+        if (DeskInfoTheme.IsSetCurrentTheme(m))
+        {
+            windows.OnDeskInfoTheme(m.WParam != 0);
+            return;
+        }
+
         if (m.Msg == SystemCommand && ((int)m.WParam & 0xFFF0) == DockCommand && MainWindow is not null)
         {
             BeginInvoke(() => DockToMainWindow(tabs.Pages.ToArray()));
@@ -543,6 +555,7 @@ internal sealed class ExplorerForm : Form
         SetWindowPos(Handle, 0, 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010);
         // Cut items stay dimmed only while the clipboard still holds them.
         AddClipboardFormatListener(Handle);
+        DeskInfoTheme.Accept(Handle);
         ExplorerColors.ApplyWindowFrame(this);
         if (MainWindow is not null)
         {
@@ -930,7 +943,7 @@ internal sealed class ExplorerForm : Form
         return new ExplorerSession(states, tabs.SelectedIndex, fontSize, hideHiddenItems,
             new Dictionary<string, FolderSort>(folderSorts, StringComparer.OrdinalIgnoreCase),
             lastFolderSortCleanup, position, [.. favorites], ColumnOrder: columnOrder,
-            DarkTheme: ExplorerColors.DarkTheme);
+            DarkTheme: ExplorerColors.DarkTheme, Theme: windows.ThemeChoice);
     }
 
     private void CleanFolderSorts()

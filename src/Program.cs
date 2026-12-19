@@ -271,7 +271,12 @@ internal sealed class ExplorerWindowContext : ApplicationContext
     internal void RestoreWindows(StartupInputMode? inputMode)
     {
         ExplorerSession? session = ExplorerSession.Read(ExplorerSession.StoragePath);
-        ExplorerColors.SetDarkTheme(session?.DarkTheme == true);
+        // Before the theme menu, the choice was light or dark; a first start follows DeskInfo.
+        ThemeChoice = session is null ? ThemeChoice.Default
+            : session.Theme ?? (session.DarkTheme ? ThemeChoice.Dark : ThemeChoice.Light);
+        // For Default, the theme of the last run shows until DeskInfo answers.
+        ExplorerColors.SetDarkTheme(ThemeChoice == ThemeChoice.Dark ||
+            (ThemeChoice == ThemeChoice.Default && session?.DarkTheme == true));
         restoring = true;
         if (session?.Windows is { Length: > 0 } savedWindows)
         {
@@ -289,6 +294,9 @@ internal sealed class ExplorerWindowContext : ApplicationContext
             ShowWindow(session, null, true, inputMode);
         }
         restoring = false;
+        // Asked even when another theme is chosen, so switching to Default later has the answer already.
+        if (windows.FirstOrDefault(form => form.MainWindow is null) is { } firstMain)
+            DeskInfoTheme.Request(firstMain.Handle);
     }
 
     internal void OpenWindow(ExplorerForm source, string? startingPath)
@@ -348,12 +356,45 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         }
     }
 
-    internal void SetDarkTheme(bool dark)
+    internal ThemeChoice ThemeChoice { get; private set; }
+    private bool? deskInfoDark; // DeskInfo's last answer
+
+    internal void SetThemeChoice(ThemeChoice choice)
     {
-        ExplorerColors.SetDarkTheme(dark);
+        ThemeChoice = choice;
+        if (choice == ThemeChoice.Default)
+        {
+            // DeskInfo may have started since it was last asked, or changed its setting while not running.
+            if (windows.FirstOrDefault(form => form.MainWindow is null) is { } main)
+                DeskInfoTheme.Request(main.Handle);
+        }
+        ShowTheme(choice switch
+        {
+            ThemeChoice.Dark => true,
+            ThemeChoice.Light => false,
+            _ => deskInfoDark ?? ExplorerColors.DarkTheme
+        });
+        SaveSession();
+    }
+
+    // DeskInfo's answer, or its broadcast after its setting changed; every top-level window gets the broadcast.
+    internal void OnDeskInfoTheme(bool dark)
+    {
+        deskInfoDark = dark;
+        if (ThemeChoice == ThemeChoice.Default && ExplorerColors.DarkTheme != dark)
+        {
+            ShowTheme(dark);
+            SaveSession();
+        }
+    }
+
+    private void ShowTheme(bool dark)
+    {
+        if (ExplorerColors.DarkTheme != dark)
+            ExplorerColors.SetDarkTheme(dark);
+        // Also when the colours stay: the menu marks the new choice.
         foreach (ExplorerForm form in windows)
             form.ApplyTheme();
-        SaveSession();
     }
 
     internal void UpdateFavoriteCounts()
