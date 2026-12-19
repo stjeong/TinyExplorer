@@ -37,6 +37,7 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
+        DeskInfoRegistration.Register();
         StartupInputMode? inputMode = StartupInputMode.Capture();
         // Before any window shows, so the first control focused is already switched to half-width.
         using var halfWidthInput = new HalfWidthInput();
@@ -59,6 +60,7 @@ internal static class Program
         finally
         {
             channelLifetime.Cancel();
+            DeskInfoRegistration.Unregister();
             using var stopped = new ManualResetEvent(false);
             if (activationWait.Unregister(stopped))
                 stopped.WaitOne();
