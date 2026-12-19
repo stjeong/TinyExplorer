@@ -488,7 +488,7 @@ internal sealed class ExplorerForm : Form
 
         if (DeskInfoTheme.IsSetCurrentTheme(m))
         {
-            windows.OnDeskInfoTheme(m.WParam != 0);
+            windows.OnDeskInfoTheme(m.WParam != 0, m.LParam);
             return;
         }
 

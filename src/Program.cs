@@ -37,7 +37,6 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
-        DeskInfoRegistration.Register();
         StartupInputMode? inputMode = StartupInputMode.Capture();
         // Before any window shows, so the first control focused is already switched to half-width.
         using var halfWidthInput = new HalfWidthInput();
@@ -378,8 +377,10 @@ internal sealed class ExplorerWindowContext : ApplicationContext
     }
 
     // DeskInfo's answer, or its broadcast after its setting changed; every top-level window gets the broadcast.
-    internal void OnDeskInfoTheme(bool dark)
+    // window: DeskInfo's own window.
+    internal void OnDeskInfoTheme(bool dark, nint window)
     {
+        DeskInfoRegistration.OnDeskInfoWindow(window);
         deskInfoDark = dark;
         if (ThemeChoice == ThemeChoice.Default && ExplorerColors.DarkTheme != dark)
         {

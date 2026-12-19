@@ -4,7 +4,8 @@ namespace TinyExplorer;
 
 // The "기본" theme follows DeskInfo's "다크 테마" setting through the window messages DeskInfo registers: asked with
 // GetCurrentTheme (wParam: the window to answer), it posts SetCurrentTheme to that window, and it broadcasts
-// SetCurrentTheme whenever the setting changes. wParam of SetCurrentTheme is 1 for dark, 0 for light.
+// SetCurrentTheme whenever the setting changes. wParam of SetCurrentTheme is 1 for dark, 0 for light; lParam is
+// DeskInfo's window.
 internal static class DeskInfoTheme
 {
     internal static readonly uint GetCurrentTheme = RegisterWindowMessage("sysnet.DeskInfo.GetCurrentTheme");

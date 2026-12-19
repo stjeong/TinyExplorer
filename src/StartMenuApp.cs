@@ -38,14 +38,6 @@ internal sealed class StartMenuApp
 
     internal static void Prefetch(string name) => Find(name);
 
-    // Searches now, on the calling thread, which must be a single-threaded apartment.
-    internal static StartMenuApp? FindNow(string name)
-    {
-        StartMenuApp? found = Lookup(name);
-        Cache[name] = (found, DateTime.UtcNow);
-        return found;
-    }
-
     // Raised, on a background thread, with the name whose app was found, removed or changed since the last search.
     internal static event Action<string>? Changed;
 
@@ -101,24 +93,15 @@ internal sealed class StartMenuApp
         ? ShellIcons.LoadFile(program, size)
         : ShellThumbnails.LoadIcon(@"shell:AppsFolder\" + appId, size);
 
-    // Starts the app, with the arguments given if any.
-    internal void Start(params string[] arguments) => Start(TimeSpan.Zero, arguments);
-
-    // Waits up to the time given for the program to finish, as a command passed on to its running instance does.
-    internal void Start(TimeSpan wait, params string[] arguments)
+    // Starts the app without a file.
+    internal void Start()
     {
         if (program is not null)
         {
-            var start = new ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program) ?? "" };
-            foreach (string argument in arguments)
-                start.ArgumentList.Add(argument);
-            using var process = Process.Start(start);
-            if (wait > TimeSpan.Zero)
-                process?.WaitForExit(wait);
+            using var process = Process.Start(new ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program) ?? "" });
             return;
         }
-        // A full-trust packaged app gets the arguments on its command line.
-        Activate(string.Join(' ', arguments.Select(argument => argument.Contains(' ') ? $"\"{argument}\"" : argument)));
+        Activate("");
     }
 
     internal void Open(string file)

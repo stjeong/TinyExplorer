@@ -1,52 +1,77 @@
-using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
 
 namespace TinyExplorer;
 
-// Lists this process in DeskInfo while it runs, when DeskInfo is in the Start menu:
-// "DeskInfo.exe --add-program TinyExplorer <pid>" at start and "--del-program <pid>" at exit.
+// Lists this process in DeskInfo while it runs. DeskInfo's window is the one that answered the theme question
+// (WM_USER_SET_CURRENT_THEME carries its HWND in lParam); the commands go to it as WM_COPYDATA:
+// CMD_ADD_PROGRAM with { "name", "pid" } and CMD_DEL_PROGRAM with { "pid" }, as UTF-8 JSON.
+// Used on the UI thread.
 internal static class DeskInfoRegistration
 {
-    private const string AppName = "DeskInfo";
-    private static Thread? registration;
-    private static StartMenuApp? deskInfo;
+    private const int CmdAddProgram = 1; // DeskInfo's CMD_ADD_PROGRAM
+    private const int CmdDelProgram = 2; // DeskInfo's CMD_DEL_PROGRAM
+    private const string ProgramName = "TinyExplorer";
 
-    // Searching the Start menu takes a moment, so it runs beside the startup.
-    internal static void Register()
+    // The DeskInfo window last heard from, and the one this process is listed in.
+    private static nint deskInfoWindow;
+    private static nint registeredWith;
+
+    // Every theme message names DeskInfo's window. A new window, as after DeskInfo restarted, gets the
+    // process listed again.
+    internal static void OnDeskInfoWindow(nint window)
     {
-        registration = new Thread(() =>
-        {
-            // Waiting for the command keeps it ahead of the removal when TinyExplorer closes at once.
-            if (StartMenuApp.FindNow(AppName) is { } app && Run(app, TimeSpan.FromSeconds(3), "--add-program", "TinyExplorer", Environment.ProcessId.ToString()))
-                deskInfo = app;
-        })
-        { IsBackground = true, Name = "DeskInfo registration" };
-        // The shell's folders want a single-threaded apartment.
-        registration.SetApartmentState(ApartmentState.STA);
-        registration.Start();
+        if (window == 0)
+            return;
+        deskInfoWindow = window;
+        if (registeredWith != window && Send(window, CmdAddProgram, new { name = ProgramName, pid = Environment.ProcessId }))
+            registeredWith = window;
     }
 
     internal static void Unregister()
     {
-        // An exit right after the start waits a little for the registration, so it is not left behind.
-        if (registration is null || !registration.Join(TimeSpan.FromSeconds(5)) || deskInfo is not { } app)
+        if (registeredWith == 0 || registeredWith != deskInfoWindow)
             return;
-        Run(app, TimeSpan.Zero, "--del-program", Environment.ProcessId.ToString());
-        deskInfo = null;
+        Send(registeredWith, CmdDelProgram, new { pid = Environment.ProcessId });
+        registeredWith = 0;
     }
 
-    private static bool Run(StartMenuApp app, TimeSpan wait, params string[] arguments)
+    // True when DeskInfo took the command. A DeskInfo that does not answer within two seconds is given up on,
+    // so it cannot hold up TinyExplorer.
+    private static bool Send(nint window, int command, object data)
     {
+        if (!IsWindow(window))
+            return false;
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(data);
+        nint buffer = Marshal.AllocHGlobal(json.Length);
         try
         {
-            app.Start(wait, arguments);
-            return true;
+            Marshal.Copy(json, 0, buffer, json.Length);
+            var copy = new CopyData { Data = command, Size = json.Length, Pointer = buffer };
+            nint sent = SendMessageTimeout(window, 0x004A /* WM_COPYDATA */, 0, ref copy,
+                0x0002 /* SMTO_ABORTIFHUNG */, 2000, out nint result);
+            return sent != 0 && result != 0;
         }
-        catch (Exception ex) when (ex is Win32Exception or COMException or IOException or UnauthorizedAccessException)
+        finally
         {
-            // DeskInfo is optional; TinyExplorer runs the same without it.
-            System.Diagnostics.Debug.WriteLine(ex);
-            return false;
+            Marshal.FreeHGlobal(buffer);
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CopyData // COPYDATASTRUCT
+    {
+        public nint Data;
+        public int Size;
+        public nint Pointer;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true)]
+    private static extern nint SendMessageTimeout(nint window, int message, nint wParam, ref CopyData lParam,
+        uint flags, uint timeout, out nint result);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(nint window);
 }
