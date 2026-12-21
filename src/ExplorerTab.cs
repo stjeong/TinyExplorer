@@ -17,7 +17,9 @@ internal sealed partial class ExplorerTab : TabPage
     // Folder icons with badges: "folder:git" for a git working tree, "folder:shared" for a folder Syncthing shares,
     // "folder:git:shared" for both.
     private const string FolderKeyPrefix = "folder:";
+    // Stands for the drive overview where a folder has its path, also in the saved session; ThisPcTitle is shown.
     private const string ThisPc = "This PC";
+    internal static readonly string ThisPcTitle = $"{Environment.MachineName} PC";
     private const int FolderBatchSize = 200;
     private static readonly string[] FileSizeUnits = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
     private readonly EnumerationOptions enumeration = new();
@@ -32,7 +34,7 @@ internal sealed partial class ExplorerTab : TabPage
         ShowLines = false,
         AccessibleName = "드라이브 및 폴더"
     };
-    private readonly TreeNode thisPcNode = new(ThisPc) { Tag = ThisPc };
+    private readonly TreeNode thisPcNode = new(ThisPcTitle) { Tag = ThisPc };
     private TreeNode? directRoot;
     private readonly DriveOverview driveOverview = new() { Visible = false };
     private readonly ContextMenuStrip folderMenu = new();
@@ -267,7 +269,7 @@ internal sealed partial class ExplorerTab : TabPage
         SyncthingFolders.Changed += UpdateFolderIcons;
         GitFolders.Changed += UpdateFolderIcons;
         StartMenuApp.Prefetch(UNote);
-        Text = ThisPc;
+        Text = ThisPcTitle;
         SetColors();
         tree.HandleCreated += (_, _) => ExplorerColors.ApplyExplorerTheme(tree);
         files.HandleCreated += (_, _) =>
@@ -1878,7 +1880,7 @@ internal sealed partial class ExplorerTab : TabPage
         TreeState state = CaptureTreeState();
         CancelFolderLoad();
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
-        Text = ThisPc;
+        Text = ThisPcTitle;
         Status = "드라이브를 선택하세요.";
         ClearFileRows();
         LoadDrives();
@@ -2163,7 +2165,7 @@ internal sealed partial class ExplorerTab : TabPage
         bool showDrives = node == thisPcNode;
         string path = (string)node.Tag!;
         RecordHistory(path);
-        string name = showDrives ? ThisPc : Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+        string name = showDrives ? ThisPcTitle : Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         Text = string.IsNullOrEmpty(name) ? path : name;
         files.Visible = !showDrives;
         driveOverview.Visible = showDrives;

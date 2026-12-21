@@ -68,14 +68,17 @@ internal sealed class DriveOverview : Panel
         var driveRows = new List<Control>();
         foreach (DriveUsage usage in usages)
         {
+            string name = usage.TotalBytes > 0
+                ? $"{usage.Path} (여유: {FormatFreeSpace(usage.TotalBytes - usage.UsedBytes)})"
+                : usage.Path;
             var parts = new List<Control>
             {
                 // A drive mounted from a disk image says so, with the image's path when Windows names it.
                 CreateLabel(usage.ImageFile switch
                 {
-                    null => usage.Path,
-                    "" => $"{usage.Path}   ·   VHDX 드라이브",
-                    var image => $"{usage.Path}   ·   VHDX 드라이브 ({image})"
+                    null => name,
+                    "" => $"{name}   ·   VHDX 드라이브",
+                    var image => $"{name}   ·   VHDX 드라이브 ({image})"
                 })
             };
             if (usage.TotalBytes > 0)
@@ -271,6 +274,10 @@ internal sealed class DriveOverview : Panel
         }
         return new DriveUsage(path, 0, 0, imageFile);
     }
+
+    // Whole GiB, so the drives compare at a glance; less than one GiB in the smaller unit that fits.
+    private static string FormatFreeSpace(long bytes) =>
+        bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):N0} GiB" : FormatBytes(bytes);
 
     private static string FormatBytes(long bytes)
     {

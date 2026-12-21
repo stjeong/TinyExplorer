@@ -1948,7 +1948,7 @@ internal sealed class ExplorerForm : Form
     private void UpdateHeader()
     {
         ExplorerTab? tab = ActiveTab;
-        address.Text = tab?.CurrentPath ?? "";
+        address.Text = tab?.IsThisPc == true ? ExplorerTab.ThisPcTitle : tab?.CurrentPath ?? "";
         fileFilter.Enabled = fileSearch.Enabled = searchTarget.Enabled = tab?.CanSearch == true;
         UpdateFolderWatch(tab);
         UpdateSearchResults();
