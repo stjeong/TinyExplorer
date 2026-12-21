@@ -11,7 +11,7 @@ namespace TinyExplorer;
 // How the file list shows a folder: rows with details, or large previews of the images.
 internal enum ListLayout { Details, Thumbnails }
 
-internal sealed class ExplorerTab : TabPage
+internal sealed partial class ExplorerTab : TabPage
 {
     private const string FolderImageKey = "folder";
     // Folder icons with badges: "folder:git" for a git working tree, "folder:shared" for a folder Syncthing shares,
@@ -277,6 +277,7 @@ internal sealed class ExplorerTab : TabPage
         };
         files.SelectedIndexChanged += (_, _) => QueueMediaInfo();
         mediaTimer.Tick += (_, _) => _ = ShowMediaInfoAsync();
+        contentTimer.Tick += (_, _) => _ = SearchContentsAsync();
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
         files.Columns.Add("이름");
         files.Columns.Add("크기", 100, HorizontalAlignment.Right);
@@ -930,6 +931,8 @@ internal sealed class ExplorerTab : TabPage
             CancelFolderLoad();
             CancelThumbnails();
             mediaTimer.Dispose();
+            CancelContentSearch();
+            contentTimer.Dispose();
             CutMarks.Changed -= OnCutMarksChanged;
             SyncthingFolders.Changed -= UpdateFolderIcons;
             GitFolders.Changed -= UpdateFolderIcons;
@@ -2246,6 +2249,7 @@ internal sealed class ExplorerTab : TabPage
                 var rows = batch.Select(CreateListedRow).ToArray();
                 folderRows.AddRange(rows);
                 AddVisibleRows(rows);
+                QueueContentSearch();
                 Status = $"폴더를 읽는 중… {folderRows.Count:N0}개";
                 FolderProgressChanged?.Invoke();
                 // Let the first batch paint and let input run between buffered batches.
@@ -2482,6 +2486,8 @@ internal sealed class ExplorerTab : TabPage
         {
             files.EndUpdate();
         }
+        if (added.Count > 0 || changed.Count > 0)
+            QueueContentSearch();
     }
 
     // Takes the entry as just read; true when the row had to change to show it.
@@ -2506,6 +2512,8 @@ internal sealed class ExplorerTab : TabPage
 
     private void ClearFileRows()
     {
+        CancelContentSearch();
+        contentResults.Clear();
         rowsPath = null;
         folderRows.Clear();
         files.Items.Clear();
@@ -2524,19 +2532,28 @@ internal sealed class ExplorerTab : TabPage
             files.Left + Px(8),
             files.Top + files.Font.Height + Px(16));
 
-    internal void SetSearch(string pattern, string query)
+    internal void SetSearch(string pattern, string query, bool contents)
     {
         pattern = pattern.Trim();
         query = query.Trim();
         if (pattern is "" or "*.*")
             pattern = "*";
 
-        if (searchPattern == pattern && searchTerm == query)
+        if (searchPattern == pattern && searchTerm == query && searchContents == contents)
             return;
 
+        // With no search term the option changes nothing yet.
+        bool sameResult = searchPattern == pattern && searchTerm == query && query.Length == 0;
+        CancelContentSearch();
+        if (searchTerm != query)
+            contentResults.Clear();
         searchPattern = pattern;
         searchTerm = query;
+        searchContents = contents;
+        if (sameResult)
+            return;
         RenderFileRows();
+        QueueContentSearch();
     }
 
     private void RenderFileRows()
@@ -2548,9 +2565,7 @@ internal sealed class ExplorerTab : TabPage
     private void AddVisibleRows(IEnumerable<ListViewItem> rows)
     {
         var items = (HasActiveSearch
-            ? rows.Where(item => item.Tag is FileInfo file
-                && FileSystemName.MatchesSimpleExpression(searchPattern, file.Name, ignoreCase: true)
-                && file.Name.Contains(searchTerm, StringComparison.OrdinalIgnoreCase))
+            ? rows.Where(item => item.Tag is FileInfo file && MatchesSearch(file))
             : rows).ToArray();
         ApplyEntryIcons();
         AddFileTypeIcons(entryImages!, items);

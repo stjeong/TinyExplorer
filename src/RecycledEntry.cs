@@ -15,38 +15,62 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
     private const uint EarlyFailure = 0x00100000;
     private const uint AddUndoRecord = 0x20000000;
     private const int SourceAccessDenied = unchecked((int)0x80270021);
+    private const int SourceInUse = unchecked((int)0x80270027); // COPYENGINE_E_SHARING_VIOLATION_SRC
     private const int AccessDenied = unchecked((int)0x80070005);
     private const int ShellUserCancelled = unchecked((int)0x80270000);
     private const int UserCancelled = unchecked((int)0x800704C7);
 
     internal string OriginalPath { get; } = originalPath;
 
+    // Null when the user cancelled.
     internal static RecycledEntry? Recycle(string path, nint owner)
+    {
+        var result = new DeleteResult(permanent: false);
+        if (!Delete(path, owner, WarnBeforePermanentDelete | RecycleOnDelete | AddUndoRecord, result))
+            return null;
+        return result.RecycledItem is { } recycledItem
+            ? new RecycledEntry(path, recycledItem)
+            : throw new IOException("Windows 휴지통에서 삭제된 항목을 확인할 수 없습니다.");
+    }
+
+    // Deletes without the Recycle Bin, so nothing can bring the item back. False when the user cancelled.
+    internal static bool DeletePermanently(string path, nint owner)
+    {
+        if (!Delete(path, owner, 0, new DeleteResult(permanent: true)))
+            return false;
+        return !Path.Exists(path) ? true : throw new IOException("항목을 삭제하지 못했습니다.");
+    }
+
+    // False when the user cancelled; throws when Windows could not delete the item.
+    private static bool Delete(string path, nint owner, uint flags, DeleteResult result)
     {
         var source = CreateItem(path);
         var operation = CreateOperation();
-        var result = new DeleteResult();
         try
         {
             operation.SetOwnerWindow(owner);
-            operation.SetOperationFlags(NoConfirmation | NoErrorUi | WarnBeforePermanentDelete | ShowElevationPrompt |
-                RecycleOnDelete | EarlyFailure | AddUndoRecord);
+            operation.SetOperationFlags(NoConfirmation | NoErrorUi | ShowElevationPrompt | EarlyFailure | flags);
             operation.DeleteItem(source, result);
             operation.PerformOperations();
             operation.GetAnyOperationsAborted(out bool aborted);
-            if (result.RecycledItem is { } recycledItem)
-                return new RecycledEntry(path, recycledItem);
+            if (result.RecycledItem is not null)
+                return true;
             if (result.DeleteError is ShellUserCancelled or UserCancelled)
-                return null;
+                return false;
             if (aborted && result.DeleteError == 0)
-                return null;
+                return false;
             if (result.DeleteError < 0)
                 Marshal.ThrowExceptionForHR(result.DeleteError);
-            throw new IOException("Windows 휴지통에서 삭제된 항목을 확인할 수 없습니다.");
+            return true;
         }
         catch (COMException ex) when (ex.HResult is ShellUserCancelled or UserCancelled)
         {
-            return null;
+            return false;
+        }
+        // Windows has no text of its own for this code.
+        catch (Exception ex) when (ex.HResult == SourceInUse)
+        {
+            throw new IOException("다른 프로그램이 사용 중인 파일이 있어 삭제하지 못했습니다.", ex);
         }
         catch (Exception ex) when (ex.HResult is SourceAccessDenied or AccessDenied)
         {
@@ -200,7 +224,7 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
     }
 
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-    private sealed class DeleteResult : IFileOperationProgressSink
+    private sealed class DeleteResult(bool permanent) : IFileOperationProgressSink
     {
         private const uint RecycleIfPossible = 0x80;
         internal IShellItem? RecycledItem { get; private set; }
@@ -208,13 +232,15 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
 
         public void PreDeleteItem(uint flags, IShellItem item)
         {
-            if ((flags & RecycleIfPossible) == 0)
+            if (!permanent && (flags & RecycleIfPossible) == 0)
                 throw new COMException("이 항목은 휴지통으로 보낼 수 없습니다.", unchecked((int)0x80004005));
         }
 
         public void PostDeleteItem(uint flags, IShellItem item, int result, IShellItem? created)
         {
-            DeleteError = result;
+            // A permanent delete reports every item inside a folder; the first failure is the one to show.
+            if (!permanent || DeleteError >= 0)
+                DeleteError = result;
             if (result >= 0)
                 RecycledItem = created;
         }

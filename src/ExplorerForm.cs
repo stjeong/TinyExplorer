@@ -52,6 +52,21 @@ internal sealed class ExplorerForm : Form
         AccessibleName = "파일 이름 검색",
         Enabled = false
     };
+    // Inside the search box, at its right end: what is searched, with a chevron drawn in its right padding; a
+    // click opens the menu to choose the files' names or their contents.
+    private readonly Button searchTarget = new()
+    {
+        Text = "파일명",
+        AccessibleName = "검색 대상",
+        FlatStyle = FlatStyle.Flat,
+        TextAlign = ContentAlignment.MiddleLeft,
+        Anchor = AnchorStyles.Right,
+        Cursor = Cursors.Hand,
+        Enabled = false
+    };
+    private readonly ContextMenuStrip searchTargetMenu = new();
+    private readonly ToolStripMenuItem searchNamesItem = new("파일명") { Checked = true };
+    private readonly ToolStripMenuItem searchContentsItem = new("내용");
     private readonly StatusStrip status = new();
     private readonly TableLayoutPanel navigationBar = new() { Dock = DockStyle.Top, AutoSize = true };
     // Segoe Fluent Icons / MDL2 code points: Back, Forward, Up, Refresh.
@@ -214,6 +229,9 @@ internal sealed class ExplorerForm : Form
         addressField = CreateField(address);
         filterField = CreateField(fileFilter);
         searchField = CreateField(fileSearch);
+        searchField.ColumnCount = 2;
+        searchField.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        searchField.Controls.Add(searchTarget, 1, 0);
         navigationButtons.Controls.AddRange([backButton, forwardButton, upButton, refreshButton, uNoteButton, controlPanelButton]);
         backButton.Click += (_, _) => ActiveTab?.GoBack();
         forwardButton.Click += (_, _) => ActiveTab?.GoForward();
@@ -243,6 +261,12 @@ internal sealed class ExplorerForm : Form
         navigationBar.Controls.Add(searchField, 5, 0);
         fileFilter.TextChanged += (_, _) => UpdateSearchResults();
         fileSearch.TextChanged += (_, _) => UpdateSearchResults();
+        searchNamesItem.Click += (_, _) => SetSearchTarget(contents: false);
+        searchContentsItem.Click += (_, _) => SetSearchTarget(contents: true);
+        searchTargetMenu.Items.AddRange([searchNamesItem, searchContentsItem]);
+        searchTarget.FlatAppearance.BorderSize = 0;
+        searchTarget.Click += (_, _) => searchTargetMenu.Show(searchTarget, new Point(0, searchTarget.Height));
+        searchTarget.Paint += (_, e) => DrawChevron(e.Graphics, searchTarget);
         // The toolbar's empty space moves the window, like the title bar above it.
         navigationBar.MouseDown += MoveWindowFromToolbar;
         navigationButtons.MouseDown += MoveWindowFromToolbar;
@@ -313,7 +337,7 @@ internal sealed class ExplorerForm : Form
                 layoutMenu.Show(layoutLabel, new Point(0, layoutLabel.Height));
         };
         layoutMenu.Closed += (_, _) => SetLayoutLabelHover(layoutLabel.ClientRectangle.Contains(layoutLabel.PointToClient(MousePosition)));
-        layoutLabel.Paint += (_, e) => DrawLayoutChevron(e.Graphics);
+        layoutLabel.Paint += (_, e) => DrawChevron(e.Graphics, layoutLabel);
         SetColors();
     }
 
@@ -336,6 +360,10 @@ internal sealed class ExplorerForm : Form
             if (input.Parent is { } field)
                 field.BackColor = ExplorerColors.Surface;
         }
+        searchTarget.BackColor = ExplorerColors.Surface;
+        searchTarget.ForeColor = ExplorerColors.Text;
+        searchTarget.FlatAppearance.MouseOverBackColor = ExplorerColors.Hover;
+        searchTarget.FlatAppearance.MouseDownBackColor = ExplorerColors.Pressed;
         SetAddressLabelHover(false);
         SetLayoutLabelHover(false);
         lightTheme.Checked = windows.ThemeChoice == ThemeChoice.Light;
@@ -355,14 +383,24 @@ internal sealed class ExplorerForm : Form
         Invalidate(invalidateChildren: true);
     }
 
-    // A "v" in the label's right padding, in its text colour.
-    private void DrawLayoutChevron(Graphics graphics)
+    private void SetSearchTarget(bool contents)
+    {
+        searchNamesItem.Checked = !contents;
+        searchContentsItem.Checked = contents;
+        searchTarget.Text = contents ? searchContentsItem.Text : searchNamesItem.Text;
+        fileSearch.PlaceholderText = fileSearch.AccessibleName = contents ? "파일 내용 검색" : "파일 이름 검색";
+        UpdateSearchResults();
+        fileSearch.Focus();
+    }
+
+    // A "v" in the control's right padding, in its text colour.
+    private void DrawChevron(Graphics graphics, Control label)
     {
         int width = ScalePixels(8, DeviceDpi);
         int height = Math.Max(1, width / 2);
-        int right = layoutLabel.Width - layoutLabel.Padding.Right + ScalePixels(4, DeviceDpi);
-        int top = (layoutLabel.Height - height) / 2;
-        using var pen = new Pen(layoutLabel.ForeColor, Math.Max(1f, DeviceDpi / 96f));
+        int right = label.Width - label.Padding.Right + ScalePixels(4, DeviceDpi);
+        int top = (label.Height - height) / 2;
+        using var pen = new Pen(label.Enabled ? label.ForeColor : ExplorerColors.DisabledText, Math.Max(1f, DeviceDpi / 96f));
         System.Drawing.Drawing2D.SmoothingMode previous = graphics.SmoothingMode;
         graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         graphics.DrawLines(pen, [new Point(right, top), new Point(right + width / 2, top + height), new Point(right + width, top)]);
@@ -971,6 +1009,7 @@ internal sealed class ExplorerForm : Form
             favoritesMenu.Dispose();
             addressMenu.Dispose();
             layoutMenu.Dispose();
+            searchTargetMenu.Dispose();
             StartMenuApp.Changed -= OnStartMenuAppChanged;
         }
         base.Dispose(disposing);
@@ -1109,19 +1148,21 @@ internal sealed class ExplorerForm : Form
             tabs.MoveSelection((keyData & Keys.Shift) != 0))
             return true;
 
-        // Delete in the folder tree removes the selected folder, with everything in it.
-        if (keyData == Keys.Delete && ActiveTab is { IsTreeFocused: true, CanSearch: true, CurrentPath: { } folder })
+        // Delete in the folder tree removes the selected folder, with everything in it. With Ctrl, here and in the
+        // list, the items do not go to the Recycle Bin.
+        bool permanent = keyData == (Keys.Control | Keys.Delete);
+        if ((keyData == Keys.Delete || permanent) && ActiveTab is { IsTreeFocused: true, CanSearch: true, CurrentPath: { } folder })
         {
             if (!changingFiles)
-                DeleteFolder(folder);
+                DeleteFolder(folder, permanent);
             return true;
         }
 
-        if (keyData == Keys.Delete && ActiveTab is { } tab &&
+        if ((keyData == Keys.Delete || permanent) && ActiveTab is { } tab &&
             tab.GetFocusedListSelection() is { Length: > 0 } entries)
         {
             if (!changingFiles)
-                DeleteEntries(tab, entries);
+                DeleteEntries(tab, entries, permanent);
             return true;
         }
 
@@ -1273,18 +1314,17 @@ internal sealed class ExplorerForm : Form
         Clipboard.GetData("Preferred DropEffect") is MemoryStream { Length: >= 4 } stream &&
         ((DragDropEffects)BitConverter.ToInt32(stream.ToArray(), 0) & DragDropEffects.Move) != 0;
 
-    private void DeleteEntries(ExplorerTab tab, FileSystemInfo[] entries)
+    private void DeleteEntries(ExplorerTab tab, FileSystemInfo[] entries, bool permanent)
     {
         changingFiles = true;
         try
         {
-            string question = entries.Length > 1
-                ? $"선택한 항목 {entries.Length:N0}개(폴더의 하위 항목 포함)를 휴지통으로 이동하시겠습니까?"
+            string target = entries.Length > 1
+                ? $"선택한 항목 {entries.Length:N0}개(폴더의 하위 항목 포함)를"
                 : entries[0] is DirectoryInfo
-                    ? $"‘{entries[0].Name}’ 폴더와 그 안의 모든 항목을 휴지통으로 이동하시겠습니까?"
-                    : $"‘{entries[0].Name}’ 파일을 휴지통으로 이동하시겠습니까?";
-            if (MessageBox.Show(this, question, "삭제 확인", MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes)
+                    ? $"‘{entries[0].Name}’ 폴더와 그 안의 모든 항목을"
+                    : $"‘{entries[0].Name}’ 파일을";
+            if (!ConfirmDelete(target, permanent))
                 return;
 
             var failures = new List<string>();
@@ -1293,10 +1333,9 @@ internal sealed class ExplorerForm : Form
             {
                 try
                 {
-                    if (RecycledEntry.Recycle(entry.FullName, Handle) is not { } recycled)
+                    if (!TryDelete(entry.FullName, permanent))
                         break;
 
-                    deletedEntries.Push(recycled);
                     movedAny = true;
                 }
                 catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
@@ -1323,7 +1362,7 @@ internal sealed class ExplorerForm : Form
                 string details = string.Join(Environment.NewLine, failures.Take(8));
                 if (failures.Count > 8)
                     details += $"{Environment.NewLine}외 {failures.Count - 8:N0}개";
-                MessageBox.Show(this, details, "휴지통으로 이동하지 못했습니다",
+                MessageBox.Show(this, details, DeleteFailedCaption(permanent),
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -1332,6 +1371,30 @@ internal sealed class ExplorerForm : Form
             changingFiles = false;
         }
     }
+
+    // target: what is deleted, with its object particle. A permanent delete cannot be undone, so Enter alone
+    // does not confirm it.
+    private bool ConfirmDelete(string target, bool permanent, string details = "") =>
+        MessageBox.Show(this, permanent
+                ? $"{target} 완전히 삭제하시겠습니까?{details}\n\n휴지통으로 이동하지 않으며 되돌릴 수 없습니다."
+                : $"{target} 휴지통으로 이동하시겠습니까?{details}",
+            permanent ? "완전 삭제 확인" : "삭제 확인", MessageBoxButtons.YesNo,
+            permanent ? MessageBoxIcon.Warning : MessageBoxIcon.Question,
+            permanent ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1) == DialogResult.Yes;
+
+    // False when the user cancelled. Only an item in the Recycle Bin can come back with Ctrl+Z.
+    private bool TryDelete(string path, bool permanent)
+    {
+        if (permanent)
+            return RecycledEntry.DeletePermanently(path, Handle);
+        if (RecycledEntry.Recycle(path, Handle) is not { } recycled)
+            return false;
+        deletedEntries.Push(recycled);
+        return true;
+    }
+
+    private static string DeleteFailedCaption(bool permanent) =>
+        permanent ? "삭제하지 못했습니다" : "휴지통으로 이동하지 못했습니다";
 
     private void UndoDelete(RecycledEntry entry)
     {
@@ -1372,6 +1435,7 @@ internal sealed class ExplorerForm : Form
         MenuLayout.ApplyDpi(favoritesMenu, Font, dpi);
         MenuLayout.ApplyDpi(addressMenu, Font, dpi);
         MenuLayout.ApplyDpi(layoutMenu, Font, dpi);
+        MenuLayout.ApplyDpi(searchTargetMenu, Font, dpi);
         MinimumSize = new Size(ScalePixels(520, dpi), ScalePixels(340, dpi));
         int horizontal = ScalePixels(14, dpi);
         int gap = ScalePixels(8, dpi);
@@ -1401,6 +1465,12 @@ internal sealed class ExplorerForm : Form
         // A single-line text box draws its text at its top, so it is only one line tall; its field (Anchor
         // left and right only) centres it vertically in the taller box.
         address.Height = fileFilter.Height = fileSearch.Height = lineHeight;
+        // As wide as the longer choice, so the search box keeps its size; the right padding holds the chevron.
+        searchTarget.Margin = new Padding(ScalePixels(4, dpi), 0, 0, 0);
+        searchTarget.Padding = new Padding(0, 0, ScalePixels(16, dpi), 0);
+        searchTarget.Size = new Size(Math.Max(TextRenderer.MeasureText(searchNamesItem.Text, Font).Width,
+            TextRenderer.MeasureText(searchContentsItem.Text, Font).Width) + ScalePixels(20, dpi), textHeight);
+        searchField.Padding = fieldPadding with { Right = ScalePixels(3, dpi) };
         navigationBar.RowStyles[0].Height = textHeight + fieldPadding.Vertical + 2 * fieldSpacing;
         tabs.ApplyDpi(dpi, fontSize);
         foreach (ExplorerTab tab in tabs.Pages)
@@ -1683,8 +1753,9 @@ internal sealed class ExplorerForm : Form
         DeleteFolder(path);
     }
 
-    // Moves the folder and everything in it to the Recycle Bin after asking; Ctrl+Z brings it back.
-    private void DeleteFolder(string path)
+    // Moves the folder and everything in it to the Recycle Bin after asking, where Ctrl+Z brings it back from, or
+    // deletes it for good.
+    private void DeleteFolder(string path, bool permanent = false)
     {
         const string caption = "삭제";
         path = Path.TrimEndingDirectorySeparator(path);
@@ -1702,24 +1773,22 @@ internal sealed class ExplorerForm : Form
         }
 
         string name = Path.GetFileName(path);
-        if (MessageBox.Show(this, $"‘{name}’ 폴더와 그 안의 모든 항목을 휴지통으로 이동하시겠습니까?\n{path}", "삭제 확인",
-            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes)
+        if (!ConfirmDelete($"‘{name}’ 폴더와 그 안의 모든 항목을", permanent, $"\n{path}"))
             return;
 
         changingFiles = true;
         try
         {
-            if (RecycledEntry.Recycle(path, Handle) is not { } recycled)
+            if (!TryDelete(path, permanent))
                 return;
 
-            deletedEntries.Push(recycled);
             foreach (ExplorerTab tab in tabs.Pages)
                 tab.RemoveDeletedFolder(path);
             UpdateHeader();
         }
         catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, $"{name} — {ex.Message}", "휴지통으로 이동하지 못했습니다",
+            MessageBox.Show(this, $"{name} — {ex.Message}", DeleteFailedCaption(permanent),
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
@@ -1880,7 +1949,7 @@ internal sealed class ExplorerForm : Form
     {
         ExplorerTab? tab = ActiveTab;
         address.Text = tab?.CurrentPath ?? "";
-        fileFilter.Enabled = fileSearch.Enabled = tab?.CanSearch == true;
+        fileFilter.Enabled = fileSearch.Enabled = searchTarget.Enabled = tab?.CanSearch == true;
         UpdateFolderWatch(tab);
         UpdateSearchResults();
         closeTab.Enabled = tab is not null;
@@ -1956,9 +2025,12 @@ internal sealed class ExplorerForm : Form
         }
 
         if (tab.CanSearch)
-            tab.SetSearch(fileFilter.Text, fileSearch.Text);
+            tab.SetSearch(fileFilter.Text, fileSearch.Text, searchContentsItem.Checked);
         if (!updating)
-            statusText.Text = tab.FilteredFileCount is { } count ? $"{tab.Status}  |  검색 결과 {count:N0}개" : tab.Status;
+        {
+            string text = tab.FilteredFileCount is { } count ? $"{tab.Status}  |  검색 결과 {count:N0}개" : tab.Status;
+            statusText.Text = tab.ContentSearchProgress is { } progress ? $"{text}  |  {progress}" : text;
+        }
     }
 }
 
