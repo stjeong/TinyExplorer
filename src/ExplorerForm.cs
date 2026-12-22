@@ -1192,15 +1192,9 @@ internal sealed class ExplorerForm : Form
             {
                 // Files copied inside a Remote Desktop session; the shell copies them with its own progress UI
                 // and the folder watcher refreshes the view as they arrive.
-                try
-                {
-                    ShellPaste.PasteInto(destination, Handle);
-                }
-                catch (COMException)
-                {
-                    // The shell refuses some of these clipboards (DV_E_FORMATETC); read the files ourselves.
+                // The shell refuses some of these clipboards; then the files are read here.
+                if (!ShellPaste.TryPasteInto(destination, Handle))
                     _ = PasteVirtualFilesAsync(destination);
-                }
                 return;
             }
 

@@ -17,7 +17,26 @@ internal static class ShellPaste
     internal static bool ClipboardHasFileList() =>
         Clipboard.GetDataObject()?.GetDataPresent(DataFormats.FileDrop, autoConvert: false) == true;
 
-    internal static void PasteInto(string folderPath, nint owner)
+    private const int ShellUserCancelled = unchecked((int)0x80270000); // COPYENGINE_E_USER_CANCELLED
+    private const int UserCancelled = unchecked((int)0x800704C7); // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+
+    // False when the shell could not paste the clipboard, so the caller copies the files itself: for some
+    // clipboards the folder's paste fails with DV_E_FORMATETC, or with E_NOTIMPL, which .NET turns into a
+    // NotImplementedException rather than a COMException. True also when the user cancelled the shell's copy.
+    internal static bool TryPasteInto(string folderPath, nint owner)
+    {
+        try
+        {
+            PasteInto(folderPath, owner);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && ex.HResult < 0)
+        {
+            return ex.HResult is ShellUserCancelled or UserCancelled;
+        }
+    }
+
+    private static void PasteInto(string folderPath, nint owner)
     {
         Guid itemId = typeof(IShellItem).GUID;
         SHCreateItemFromParsingName(folderPath, 0, in itemId, out var folder);
