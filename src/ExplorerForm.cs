@@ -72,7 +72,7 @@ internal sealed class ExplorerForm : Form
     // Segoe Fluent Icons / MDL2 code points: Back, Forward, Up, Refresh.
     private readonly NavigationButton backButton = new("\uE72B", "뒤로 (Alt+←)");
     private readonly NavigationButton forwardButton = new("\uE72A", "앞으로 (Alt+→)");
-    private readonly NavigationButton upButton = new("\uE74A", "위로 (Alt+↑)");
+    private readonly NavigationButton upButton = new("\uE74A", "위로 (Alt+↑, Ctrl+Backspace)");
     // A DiskSpace shortcut in the Start menu takes over the refresh button's place; F5 still refreshes.
     private static readonly Lazy<string?> DiskSpaceShortcut = new(FindDiskSpaceShortcut);
     private readonly NavigationButton refreshButton = DiskSpaceShortcut.Value is { } diskSpace
@@ -1129,7 +1129,10 @@ internal sealed class ExplorerForm : Form
             return true;
         }
 
-        if (keyData == (Keys.Alt | Keys.Up) && ActiveTab?.CanSearch == true)
+        // Ctrl+Backspace too, except in a text box (the address, filter or search box, or a name being edited),
+        // where it erases the word before the caret.
+        if ((keyData == (Keys.Alt | Keys.Up) || (keyData == (Keys.Control | Keys.Back) && !IsTextBoxFocused())) &&
+            ActiveTab?.CanSearch == true)
         {
             ActiveTab.GoUp();
             return true;
@@ -1389,6 +1392,23 @@ internal sealed class ExplorerForm : Form
 
     private static string DeleteFailedCaption(bool permanent) =>
         permanent ? "삭제하지 못했습니다" : "휴지통으로 이동하지 못했습니다";
+
+    // The list's and tree's rename boxes are native edit controls, not WinForms ones, so the class name is checked.
+    private static bool IsTextBoxFocused()
+    {
+        nint focused = GetFocus();
+        if (focused == 0)
+            return false;
+        var name = new System.Text.StringBuilder(64);
+        GetClassName(focused, name, name.Capacity);
+        return name.ToString().Contains("EDIT", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetFocus();
+
+    [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetClassName(nint window, System.Text.StringBuilder name, int capacity);
 
     private void UndoDelete(RecycledEntry entry)
     {

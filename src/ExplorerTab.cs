@@ -1358,8 +1358,27 @@ internal sealed partial class ExplorerTab : TabPage
 
     internal void GoUp()
     {
-        if (CanSearch && tree.SelectedNode is { } node)
-            SelectNodeFrom(node.Parent ?? thisPcNode, CurrentPath);
+        if (!CanSearch || tree.SelectedNode is not { } node)
+            return;
+        // A folder opened on its own (directRoot) has no parent node, but going up shows its parent folder, not
+        // This PC: the parent's node under its drive, or, when the drive's nodes cannot reach it (a hidden folder
+        // on the way), a node of its own in the folder's place.
+        if (node.Parent is null && node == directRoot && CurrentPath is { } path &&
+            Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)) is { } parent)
+        {
+            if (FindExistingNode(parent, out bool listed) is { } parentNode && listed)
+            {
+                SelectNodeFrom(parentNode, path);
+                return;
+            }
+            TreeNode replacement = CreateNode(parent, parent);
+            tree.Nodes.Insert(node.Index, replacement);
+            directRoot = replacement;
+            SelectNodeFrom(replacement, path);
+            node.Remove();
+            return;
+        }
+        SelectNodeFrom(node.Parent ?? thisPcNode, CurrentPath);
     }
 
     // The selection passed to the next folder shown through the tree's AfterSelect.

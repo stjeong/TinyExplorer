@@ -20,7 +20,7 @@ TinyExplorer는 여러 폴더를 탭으로 열어 두고 파일을 탐색하는 
 | `Ctrl+N` | 현재 폴더를 새 윈도우에서 열기 |
 | `Ctrl+W` | 현재 탭 닫기 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 다음 탭 / 이전 탭으로 이동 |
-| `Alt+↑` | 상위 폴더로 이동 |
+| `Alt+↑`, `Ctrl+Backspace` | 상위 폴더로 이동 (`Ctrl+Backspace`는 입력 칸에서는 앞 단어 지우기) |
 | `Backspace` | 파일 목록에서 상위 폴더로 이동 |
 | `Ctrl+C` | 선택한 파일이나 폴더를 복사해 Windows 파일 탐색기에서 붙여넣기 |
 | `Ctrl+V` | Windows 파일 탐색기에서 복사한 항목을 현재 폴더에 붙여넣기 |
