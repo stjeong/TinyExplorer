@@ -230,6 +230,7 @@ internal sealed class ExplorerWindowContext : ApplicationContext
     private Version? availableUpdate;
     private bool restoring;
     private bool exiting;
+    private bool disposed;
 
     internal ExplorerWindowContext()
     {
@@ -479,10 +480,12 @@ internal sealed class ExplorerWindowContext : ApplicationContext
         sessionSaveTimer.Start();
     }
 
+    // Application.Exit disposes the context when the message loop ends, and Main's using disposes it again.
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !disposed)
         {
+            disposed = true;
             sessionSaveTimer.Dispose();
             updateCheckTimer.Dispose();
             updateCheckLifetime.Cancel();
