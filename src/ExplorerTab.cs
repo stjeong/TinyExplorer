@@ -511,21 +511,34 @@ internal sealed partial class ExplorerTab : TabPage
             }
         };
         files.ItemActivate += (_, _) => OpenSelectedEntry();
+        // A drag with the right button lets the place it ends on offer a choice, as in Windows Explorer: the
+        // desktop or an Explorer folder show their menu with "바로 가기 만들기", this list its own.
         files.ItemDrag += (_, e) =>
         {
-            if (e.Button != MouseButtons.Left || e.Item is not ListViewItem { Tag: FileSystemInfo entry } item)
+            if (e.Button is not (MouseButtons.Left or MouseButtons.Right) ||
+                e.Item is not ListViewItem { Tag: FileSystemInfo entry } item)
                 return;
 
             string[] paths = item.Selected ? GetSelectedListPaths() : [entry.FullName];
-            var data = new DataObject();
-            data.SetData(DataFormats.FileDrop, autoConvert: false, paths);
-            files.DoDragDrop(data, DragDropEffects.Copy | DragDropEffects.Move);
+            object? data = ShellDataObject.Create(paths);
+            if (data is null)
+            {
+                var fileList = new DataObject();
+                fileList.SetData(DataFormats.FileDrop, autoConvert: false, paths);
+                data = fileList;
+            }
+            files.DoDragDrop(data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
         };
-        // Dropping files on a folder in the list moves them into it (Ctrl copies), as in Windows Explorer.
+        // Dropping files on a folder in the list moves them into it (Ctrl copies), as in Windows Explorer; after a
+        // drag with the right button a menu asks what to do.
         files.AllowDrop = true;
         files.DragEnter += (_, e) => UpdateDropTarget(e);
         files.DragOver += (_, e) => UpdateDropTarget(e);
-        files.DragLeave += (_, _) => SetDropHighlight(null);
+        files.DragLeave += (_, _) =>
+        {
+            SetDropHighlight(null);
+            rightButtonDrag = false;
+        };
         files.DragDrop += (_, e) =>
         {
             ListViewItem? target = dropHighlight;
@@ -534,8 +547,16 @@ internal sealed partial class ExplorerTab : TabPage
                 return;
 
             bool copy = (e.KeyState & ControlKey) != 0;
+            bool askAfterDrop = rightButtonDrag;
+            rightButtonDrag = false;
             // Run after the drag finishes, so the drag source (often this same list) is not held by the transfer.
-            BeginInvoke(() => TransferInto(folder.FullName, sources, copy));
+            BeginInvoke(() =>
+            {
+                if (askAfterDrop)
+                    ShowDropMenu(folder.FullName, sources);
+                else
+                    TransferInto(folder.FullName, sources, copy);
+            });
         };
         _ = new HangulTypeAhead(files);
         _ = new ImagePreview(files);
@@ -1671,6 +1692,9 @@ internal sealed partial class ExplorerTab : TabPage
     private static extern nint SendMessagePointer(nint window, int message, nint wParam, nint lParam);
 
     private const int ControlKey = 8; // KeyState bit for the Ctrl key during a drag
+    private const int RightButton = 2; // KeyState bit for the right mouse button during a drag
+    // Whether the drag over the list is made with the right button; on the drop the button is already up.
+    private bool rightButtonDrag;
     private ListViewItem? dropHighlight;
 
     private void UpdateDropTarget(DragEventArgs e)
@@ -1686,6 +1710,7 @@ internal sealed partial class ExplorerTab : TabPage
         }
 
         SetDropHighlight(target);
+        rightButtonDrag = (e.KeyState & RightButton) != 0;
         bool copy = (e.KeyState & ControlKey) != 0;
         e.Effect = copy ? e.AllowedEffect & DragDropEffects.Copy : e.AllowedEffect & DragDropEffects.Move;
         if (e.Effect == DragDropEffects.None)
@@ -1724,6 +1749,46 @@ internal sealed partial class ExplorerTab : TabPage
         const uint DropHighlighted = 0x8; // LVIS_DROPHILITED
         var state = new ListViewItemState { Mask = 0x8 /* LVIF_STATE */, State = on ? DropHighlighted : 0, StateMask = DropHighlighted };
         SendMessage(files.Handle, SetItemState, index, ref state);
+    }
+
+    // What a drop after a right-button drag offers, as Windows Explorer does: copy, move, make shortcuts, or
+    // nothing. Moving is the choice in bold within one drive, copying across drives.
+    private void ShowDropMenu(string folder, string[] sources)
+    {
+        if (IsDisposed)
+            return;
+        bool sameDrive = sources.All(source => string.Equals(Path.GetPathRoot(source), Path.GetPathRoot(folder),
+            StringComparison.OrdinalIgnoreCase));
+        var menu = new ContextMenuStrip();
+        var copy = new ToolStripMenuItem("여기에 복사(&C)", null, (_, _) => TransferInto(folder, sources, copy: true));
+        var move = new ToolStripMenuItem("여기로 이동(&M)", null, (_, _) => TransferInto(folder, sources, copy: false));
+        var shortcuts = new ToolStripMenuItem("여기에 바로 가기 만들기(&S)", null, (_, _) => CreateShortcutsIn(folder, sources));
+        (sameDrive ? move : copy).Font = new Font(menu.Font, FontStyle.Bold);
+        menu.Items.AddRange([copy, move, shortcuts, new ToolStripSeparator(), new ToolStripMenuItem("취소")]);
+        MenuLayout.ApplyDpi(menu, files.Font, dpi);
+        // Disposed after the chosen item's action, which runs after Closed.
+        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
+        menu.Show(Cursor.Position);
+    }
+
+    private void CreateShortcutsIn(string folder, string[] sources)
+    {
+        var failures = new List<string>();
+        foreach (string source in sources)
+        {
+            try
+            {
+                ShellShortcut.Create(source, folder);
+            }
+            catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
+            {
+                failures.Add($"{Path.GetFileName(source)} — {ex.Message}");
+            }
+        }
+        if (failures.Count > 0)
+            MessageBox.Show(FindForm(), string.Join(Environment.NewLine, failures), "바로 가기를 만들지 못했습니다",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        RefreshCurrentView();
     }
 
     private void TransferInto(string folder, string[] sources, bool copy)
@@ -2341,19 +2406,16 @@ internal sealed partial class ExplorerTab : TabPage
 
     private static string FormatFileSize(long bytes)
     {
-        // Binary units, as Windows Explorer counts them: 1 KB = 1,024 bytes; two decimals from KB up.
-        if (bytes < 1024)
-            return $"{bytes}{FileSizeUnits[0]}";
-
-        double value = bytes;
+        // Binary units, as Windows Explorer counts them: 1 KB = 1,024 bytes. Whole numbers only, with the
+        // fraction dropped, so 1,048,575 bytes reads 1,023KB.
+        long value = bytes;
         int unit = 0;
-        // Compare the rounded value, so 1,048,575 bytes reads 1.00MB rather than 1,024.00KB.
-        while (Math.Round(value, 2) >= 1024 && unit < FileSizeUnits.Length - 1)
+        while (value >= 1024 && unit < FileSizeUnits.Length - 1)
         {
             value /= 1024;
             unit++;
         }
-        return $"{value:N2}{FileSizeUnits[unit]}";
+        return $"{value:N0}{FileSizeUnits[unit]}";
     }
 
     private static async Task ReadFolderBatchesAsync(string path, FileAttributes attributesToSkip,
