@@ -80,7 +80,7 @@ internal sealed class ExplorerForm : Form
         : new("\uE72C", "새로 고침 (F5)");
     // uNote, when the Start menu has it, left of "보기"; hidden until the background search finds it.
     private readonly NavigationButton uNoteButton = new(
-        size => StartMenuApp.Find(StartMenuApp.UNote)?.LoadIcon(size), "uNote 실행") { Visible = false };
+        size => StartMenuApp.Find(StartMenuApp.UNote)?.LoadIcon(size), "uNote 실행 (파일을 끌어다 놓으면 uNote로 열기)") { Visible = false, AllowDrop = true };
     // Control Panel, right before "보기", with control.exe's own icon.
     private static string ControlPanelProgram => Path.Combine(Environment.SystemDirectory, "control.exe");
     private readonly NavigationButton controlPanelButton = new(
@@ -244,6 +244,16 @@ internal sealed class ExplorerForm : Form
                 ActiveTab?.RefreshCurrentView();
         };
         uNoteButton.Click += (_, _) => StartUNote();
+        uNoteButton.DragEnter += (_, e) => ShowUNoteDrop(e);
+        uNoteButton.DragOver += (_, e) => ShowUNoteDrop(e);
+        uNoteButton.DragLeave += (_, _) => uNoteButton.SetDropTarget(false);
+        uNoteButton.DragDrop += (_, e) =>
+        {
+            uNoteButton.SetDropTarget(false);
+            // Opened after the drop returns, so the program the files came from is not held up by uNote starting.
+            if (DroppedFiles(e.Data) is { Length: > 0 } files)
+                BeginInvoke(() => OpenInUNote(files));
+        };
         controlPanelButton.Click += (_, _) => StartControlPanel();
         StartMenuApp.Changed += OnStartMenuAppChanged;
         HandleCreated += (_, _) => UpdateUNoteButton();
@@ -766,6 +776,39 @@ internal sealed class ExplorerForm : Form
         catch (Exception ex) when (ex is Win32Exception or COMException or IOException or UnauthorizedAccessException)
         {
             MessageBox.Show(this, $"uNote를 실행할 수 없습니다.\n{ex.Message}", "uNote",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    // Files only: uNote is a text editor, so dropped folders are left out.
+    private static string[] DroppedFiles(IDataObject? data) =>
+        data?.GetData(DataFormats.FileDrop) is string[] paths ? paths.Where(File.Exists).ToArray() : [];
+
+    // Copy, never Move: a source that sees Move deletes what was dragged once the drop is done.
+    private void ShowUNoteDrop(DragEventArgs e)
+    {
+        bool accepted = DroppedFiles(e.Data).Length > 0;
+        e.Effect = !accepted ? DragDropEffects.None
+            : (e.AllowedEffect & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy
+            : e.AllowedEffect & DragDropEffects.Link;
+        uNoteButton.SetDropTarget(e.Effect != DragDropEffects.None);
+    }
+
+    private void OpenInUNote(string[] files)
+    {
+        if (StartMenuApp.Find(StartMenuApp.UNote) is not { } uNote)
+        {
+            UpdateUNoteButton();
+            return;
+        }
+        try
+        {
+            foreach (string file in files)
+                uNote.Open(file);
+        }
+        catch (Exception ex) when (ex is Win32Exception or COMException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"uNote로 열 수 없습니다.\n{ex.Message}", "uNote",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }

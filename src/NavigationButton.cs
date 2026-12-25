@@ -37,6 +37,15 @@ internal sealed class NavigationButton : Control
         toolTip.SetToolTip(this, name);
     }
 
+    // Shown as hovered while files are dragged over the button, which gets no mouse messages then.
+    internal void SetDropTarget(bool over)
+    {
+        if (hovered == over)
+            return;
+        hovered = over;
+        Invalidate();
+    }
+
     internal void ApplyDpi(int dpi)
     {
         int size = ExplorerForm.ScalePixels(36, dpi);
