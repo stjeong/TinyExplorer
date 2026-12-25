@@ -1033,7 +1033,18 @@ internal sealed class ExplorerForm : Form
                 "설정", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
-        using var settings = new SettingsForm(Font, fontSize, hideHiddenItems, startWithWindows);
+        bool? openFolders = null;
+        try
+        {
+            openFolders = FolderOpenRegistration.IsEnabled();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException)
+        {
+            MessageBox.Show(this, $"폴더 열기 설정을 읽을 수 없습니다.\n{ex.Message}",
+                "설정", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        using var settings = new SettingsForm(Font, fontSize, hideHiddenItems, startWithWindows, openFolders);
         if (settings.ShowDialog(this) != DialogResult.OK)
             return;
 
@@ -1054,6 +1065,18 @@ internal sealed class ExplorerForm : Form
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException or InvalidOperationException)
             {
                 MessageBox.Show(this, $"시작 프로그램 설정을 저장할 수 없습니다.\n{ex.Message}",
+                    "설정", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+        if (openFolders is { } wasOpening && wasOpening != settings.OpenFolders)
+        {
+            try
+            {
+                FolderOpenRegistration.SetEnabled(settings.OpenFolders);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException)
+            {
+                MessageBox.Show(this, $"폴더 열기 설정을 저장할 수 없습니다.\n{ex.Message}",
                     "설정", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }

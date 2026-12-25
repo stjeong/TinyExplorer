@@ -54,6 +54,14 @@ internal static class Program
         {
             using var hotKey = new ExplorerHotKey(windows.ActivateWindow);
             windows.StartUpdateChecks();
+            try
+            {
+                FolderOpenRegistration.UpdateCommand();
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                // The option keeps its old command; the settings window reports problems when it is changed.
+            }
             Application.Run(windows);
         }
         finally

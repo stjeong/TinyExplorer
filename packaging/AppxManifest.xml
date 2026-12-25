@@ -3,7 +3,9 @@
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
-         IgnorableNamespaces="uap rescap virtualization">
+         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         IgnorableNamespaces="uap rescap virtualization uap3 desktop">
   <Identity Name="stjeong.TinyExplorer"
             Publisher="CN=TinyExplorer, OID.2.25.311729368913984317654407730594956997722=1"
             Version="1.0.0.0" ProcessorArchitecture="x64" />
@@ -14,6 +16,8 @@
     <virtualization:RegistryWriteVirtualization>
       <virtualization:ExcludedKeys>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Directory\shell</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Drive\shell</virtualization:ExcludedKey>
       </virtualization:ExcludedKeys>
     </virtualization:RegistryWriteVirtualization>
   </Properties>
@@ -28,6 +32,14 @@
       <uap:VisualElements DisplayName="TinyExplorer" Description="A tabbed file explorer for Windows"
                           BackgroundColor="transparent" Square44x44Logo="Assets\Square44x44Logo.png"
                           Square150x150Logo="Assets\Square150x150Logo.png" />
+      <Extensions>
+        <!-- The path the folder-open option starts TinyExplorer by: unlike the package folder, it survives updates. -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="TinyExplorer.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="TinyExplorer.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
     </Application>
   </Applications>
   <Capabilities>
