@@ -18,11 +18,55 @@ internal static class ShellFileOperation
 
     // Both return the paths of the items created directly in the destination, which can differ from the
     // source names (a "- Copy" name, or one the user picked in a conflict).
-    internal static string[] Copy(string[] paths, string destinationPath, nint owner) =>
-        Transfer(paths, destinationPath, owner, move: false);
+    internal static Task<string[]> CopyAsync(string[] paths, string destinationPath, nint owner) =>
+        RunAsync(owner, () => Transfer(paths, destinationPath, owner, move: false));
 
-    internal static string[] Move(string[] paths, string destinationPath, nint owner) =>
-        Transfer(paths, destinationPath, owner, move: true);
+    internal static Task<string[]> MoveAsync(string[] paths, string destinationPath, nint owner) =>
+        RunAsync(owner, () => Transfer(paths, destinationPath, owner, move: true));
+
+    private static readonly Dictionary<nint, int> running = [];
+
+    // Whether a file operation shown over this window is still running; closing the window would take its
+    // progress and conflict windows with it.
+    internal static bool IsRunning(nint owner)
+    {
+        lock (running)
+            return running.ContainsKey(owner);
+    }
+
+    // Runs a shell file operation on a thread of its own, as Windows Explorer does: PerformOperations does all
+    // the copying on the thread that calls it, so on the UI thread a large copy left the window not responding.
+    // The shell's progress and conflict windows still belong to owner. It is a foreground thread, so quitting
+    // TinyExplorer does not cut a move off halfway.
+    internal static Task<T> RunAsync<T>(nint owner, Func<T> operation)
+    {
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (running)
+            running[owner] = running.GetValueOrDefault(owner) + 1;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                done.SetResult(operation());
+            }
+            catch (Exception ex)
+            {
+                done.SetException(ex);
+            }
+            finally
+            {
+                lock (running)
+                {
+                    if (--running[owner] == 0)
+                        running.Remove(owner);
+                }
+            }
+        })
+        { Name = "Shell file operation", IsBackground = false };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return done.Task;
+    }
 
     // The name for a copy made beside its original: "name - Copy.ext", then "name - Copy (2).ext" and so on.
     // Names already given out are in taken, and the new one is added to it.

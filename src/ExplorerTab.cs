@@ -567,7 +567,7 @@ internal sealed partial class ExplorerTab : TabPage
                 if (askAfterDrop)
                     ShowDropMenu(folder.FullName, sources);
                 else
-                    TransferInto(folder.FullName, sources, copy);
+                    _ = TransferIntoAsync(folder.FullName, sources, copy);
             });
         };
         _ = new HangulTypeAhead(files);
@@ -1854,8 +1854,8 @@ internal sealed partial class ExplorerTab : TabPage
         bool sameDrive = sources.All(source => string.Equals(Path.GetPathRoot(source), Path.GetPathRoot(folder),
             StringComparison.OrdinalIgnoreCase));
         var menu = new ContextMenuStrip();
-        var copy = new ToolStripMenuItem("여기에 복사(&C)", null, (_, _) => TransferInto(folder, sources, copy: true));
-        var move = new ToolStripMenuItem("여기로 이동(&M)", null, (_, _) => TransferInto(folder, sources, copy: false));
+        var copy = new ToolStripMenuItem("여기에 복사(&C)", null, (_, _) => _ = TransferIntoAsync(folder, sources, copy: true));
+        var move = new ToolStripMenuItem("여기로 이동(&M)", null, (_, _) => _ = TransferIntoAsync(folder, sources, copy: false));
         var shortcuts = new ToolStripMenuItem("여기에 바로 가기 만들기(&S)", null, (_, _) => CreateShortcutsIn(folder, sources));
         (sameDrive ? move : copy).Font = new Font(menu.Font, FontStyle.Bold);
         menu.Items.AddRange([copy, move, shortcuts, new ToolStripSeparator(), new ToolStripMenuItem("취소")]);
@@ -1885,7 +1885,7 @@ internal sealed partial class ExplorerTab : TabPage
         RefreshCurrentView();
     }
 
-    private void TransferInto(string folder, string[] sources, bool copy)
+    private async Task TransferIntoAsync(string folder, string[] sources, bool copy)
     {
         // Items already in that folder stay where they are.
         sources = sources.Where(source => !string.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(source)),
@@ -1897,15 +1897,17 @@ internal sealed partial class ExplorerTab : TabPage
         {
             nint owner = FindForm()?.Handle ?? Handle;
             if (copy)
-                ShellFileOperation.Copy(sources, folder, owner);
+                await ShellFileOperation.CopyAsync(sources, folder, owner);
             else
-                ShellFileOperation.Move(sources, folder, owner);
+                await ShellFileOperation.MoveAsync(sources, folder, owner);
         }
         catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(FindForm(), ex.Message, copy ? "복사" : "이동", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!IsDisposed)
+                MessageBox.Show(FindForm(), ex.Message, copy ? "복사" : "이동", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-        RefreshCurrentView();
+        if (!IsDisposed)
+            RefreshCurrentView();
     }
 
     [StructLayout(LayoutKind.Sequential)]

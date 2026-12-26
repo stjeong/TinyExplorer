@@ -499,6 +499,13 @@ internal sealed class ExplorerForm : Form
         base.OnFormClosing(e);
         if (updating && e.CloseReason == CloseReason.UserClosing)
             e.Cancel = true;
+        // The shell's progress window belongs to this one and would close with it, mid-copy.
+        if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && ShellFileOperation.IsRunning(Handle))
+        {
+            e.Cancel = true;
+            MessageBox.Show(this, "파일 복사·이동·삭제가 아직 진행 중입니다.\n작업이 끝난 뒤에 창을 닫아 주세요.", "TinyExplorer",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
         if (!e.Cancel)
             windows.SaveLastWindow(this);
     }
@@ -1185,7 +1192,7 @@ internal sealed class ExplorerForm : Form
         if (keyData == (Keys.Control | Keys.V) && ActiveTab is { CanPaste: true, CurrentPath: { } destination })
         {
             if (!changingFiles)
-                PasteFiles(destination);
+                _ = PasteFilesAsync(destination);
             return true;
         }
 
@@ -1223,7 +1230,7 @@ internal sealed class ExplorerForm : Form
         if ((keyData == Keys.Delete || permanent) && ActiveTab is { IsTreeFocused: true, CanSearch: true, CurrentPath: { } folder })
         {
             if (!changingFiles)
-                DeleteFolder(folder, permanent);
+                _ = DeleteFolderAsync(folder, permanent);
             return true;
         }
 
@@ -1231,7 +1238,7 @@ internal sealed class ExplorerForm : Form
             tab.GetFocusedListSelection() is { Length: > 0 } entries)
         {
             if (!changingFiles)
-                DeleteEntries(tab, entries, permanent);
+                _ = DeleteEntriesAsync(tab, entries, permanent);
             return true;
         }
 
@@ -1246,7 +1253,9 @@ internal sealed class ExplorerForm : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    private void PasteFiles(string destination)
+    // The copy or move runs on its own thread (see ShellFileOperation.RunAsync); only reading the clipboard
+    // is guarded by changingFiles, so other files can be pasted or deleted meanwhile.
+    private async Task PasteFilesAsync(string destination)
     {
         changingFiles = true;
         try
@@ -1283,26 +1292,33 @@ internal sealed class ExplorerForm : Form
             if (sources.Length == 0)
                 return;
 
+            changingFiles = false;
             string[] created;
             if (move)
             {
                 string[] folders = sources.Where(Directory.Exists).ToArray();
-                created = ShellFileOperation.Move(sources, destination, Handle);
+                created = await ShellFileOperation.MoveAsync(sources, destination, Handle);
+                if (IsDisposed)
+                    return;
                 // A tab on a folder that moved away (or inside one) leaves it, as when it is deleted.
                 foreach (string folder in folders.Where(folder => !Directory.Exists(folder)))
                 {
                     foreach (ExplorerTab tab in tabs.Pages)
                         tab.RemoveDeletedFolder(folder);
                 }
-                // Like Explorer, cut items are pasted once: the clipboard no longer points at them.
-                if (sources.All(source => !File.Exists(source) && !Directory.Exists(source)))
+                // Like Explorer, cut items are pasted once: the clipboard no longer points at them. Only while it
+                // still holds these items: something else may have been cut or copied during a long move.
+                if (sources.All(source => !File.Exists(source) && !Directory.Exists(source)) &&
+                    Clipboard.GetFileDropList().OfType<string>().Intersect(sources, StringComparer.OrdinalIgnoreCase).Any())
                     Clipboard.Clear();
                 foreach (string source in sources)
                     RefreshContainingFolder(source);
             }
             else
             {
-                created = ShellFileOperation.Copy(sources, destination, Handle);
+                created = await ShellFileOperation.CopyAsync(sources, destination, Handle);
+                if (IsDisposed)
+                    return;
             }
 
             // The pasted items become the selection, as in Windows Explorer.
@@ -1319,7 +1335,8 @@ internal sealed class ExplorerForm : Form
         }
         catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, ex.Message, "붙여넣기", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!IsDisposed)
+                MessageBox.Show(this, ex.Message, "붙여넣기", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
@@ -1377,7 +1394,7 @@ internal sealed class ExplorerForm : Form
         Clipboard.GetData("Preferred DropEffect") is MemoryStream { Length: >= 4 } stream &&
         ((DragDropEffects)BitConverter.ToInt32(stream.ToArray(), 0) & DragDropEffects.Move) != 0;
 
-    private void DeleteEntries(ExplorerTab tab, FileSystemInfo[] entries, bool permanent)
+    private async Task DeleteEntriesAsync(ExplorerTab tab, FileSystemInfo[] entries, bool permanent)
     {
         changingFiles = true;
         try
@@ -1390,13 +1407,14 @@ internal sealed class ExplorerForm : Form
             if (!ConfirmDelete(target, permanent))
                 return;
 
+            changingFiles = false;
             var failures = new List<string>();
             bool movedAny = false;
             foreach (FileSystemInfo entry in entries)
             {
                 try
                 {
-                    if (!TryDelete(entry.FullName, permanent))
+                    if (!await TryDeleteAsync(entry.FullName, permanent))
                         break;
 
                     movedAny = true;
@@ -1407,6 +1425,8 @@ internal sealed class ExplorerForm : Form
                 }
             }
 
+            if (IsDisposed)
+                return;
             if (movedAny)
             {
                 // This list drops the deleted rows where they are; other tabs on the same folder reload it.
@@ -1446,11 +1466,13 @@ internal sealed class ExplorerForm : Form
             permanent ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1) == DialogResult.Yes;
 
     // False when the user cancelled. Only an item in the Recycle Bin can come back with Ctrl+Z.
-    private bool TryDelete(string path, bool permanent)
+    // Deleting a large folder takes a while too, so it runs on its own thread like a copy.
+    private async Task<bool> TryDeleteAsync(string path, bool permanent)
     {
+        nint owner = Handle;
         if (permanent)
-            return RecycledEntry.DeletePermanently(path, Handle);
-        if (RecycledEntry.Recycle(path, Handle) is not { } recycled)
+            return await ShellFileOperation.RunAsync(owner, () => RecycledEntry.DeletePermanently(path, owner));
+        if (await ShellFileOperation.RunAsync(owner, () => RecycledEntry.Recycle(path, owner)) is not { } recycled)
             return false;
         deletedEntries.Push(recycled);
         return true;
@@ -1830,12 +1852,12 @@ internal sealed class ExplorerForm : Form
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        DeleteFolder(path);
+        _ = DeleteFolderAsync(path);
     }
 
     // Moves the folder and everything in it to the Recycle Bin after asking, where Ctrl+Z brings it back from, or
     // deletes it for good.
-    private void DeleteFolder(string path, bool permanent = false)
+    private async Task DeleteFolderAsync(string path, bool permanent = false)
     {
         const string caption = "삭제";
         path = Path.TrimEndingDirectorySeparator(path);
@@ -1856,10 +1878,9 @@ internal sealed class ExplorerForm : Form
         if (!ConfirmDelete($"‘{name}’ 폴더와 그 안의 모든 항목을", permanent, $"\n{path}"))
             return;
 
-        changingFiles = true;
         try
         {
-            if (!TryDelete(path, permanent))
+            if (!await TryDeleteAsync(path, permanent) || IsDisposed)
                 return;
 
             foreach (ExplorerTab tab in tabs.Pages)
@@ -1868,12 +1889,9 @@ internal sealed class ExplorerForm : Form
         }
         catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, $"{name} — {ex.Message}", DeleteFailedCaption(permanent),
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        finally
-        {
-            changingFiles = false;
+            if (!IsDisposed)
+                MessageBox.Show(this, $"{name} — {ex.Message}", DeleteFailedCaption(permanent),
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
