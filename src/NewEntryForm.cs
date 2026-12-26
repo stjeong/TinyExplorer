@@ -87,7 +87,7 @@ internal sealed class NewEntryForm : Form
 
         try
         {
-            if (textDocument && !entryName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+            if (textDocument && !HasExtension(entryName))
                 entryName += ".txt";
             string path = Path.Combine(parentPath, entryName);
             if (!Directory.Exists(parentPath))
@@ -109,6 +109,14 @@ internal sealed class NewEntryForm : Form
         {
             ShowError(ex.Message);
         }
+    }
+
+    // A name given with its own extension (notes.md, .gitignore) is created as typed; others become .txt files.
+    // What follows the last dot counts as an extension only without spaces, so "v1.2 notes" still gets .txt.
+    internal static bool HasExtension(string name)
+    {
+        string extension = Path.GetExtension(name);
+        return extension.Length > 1 && !extension.Any(char.IsWhiteSpace);
     }
 
     private void ShowError(string message)
