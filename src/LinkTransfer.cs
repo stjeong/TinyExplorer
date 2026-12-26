@@ -242,7 +242,7 @@ internal static class LinkTransfer
 
     private const uint MountPointTag = 0xA0000003; // IO_REPARSE_TAG_MOUNT_POINT
 
-    private static uint ReparseTag(string path)
+    internal static uint ReparseTag(string path)
     {
         using SafeFindHandle find = FindFirstFile(path, out FindData data);
         return find.IsInvalid ? 0 : data.Reserved0;

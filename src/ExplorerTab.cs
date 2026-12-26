@@ -54,6 +54,7 @@ internal sealed partial class ExplorerTab : TabPage
     private readonly ToolStripMenuItem gitSync = new("sync");
     private readonly ToolStripMenuItem gitCommit = new("commit");
     private readonly ToolStripMenuItem extractAll = new("Extract All...");
+    private readonly ToolStripMenuItem openFileLocation = new("Open file location");
     private bool archiving;
     private readonly ToolStripSeparator newFolderSeparator = new();
     private readonly ToolStripSeparator appSeparator = new();
@@ -461,7 +462,12 @@ internal sealed partial class ExplorerTab : TabPage
             if (extractAll.Tag is string archive)
                 ExtractArchive(archive);
         };
-        folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, gitMenu, syncthingShare, syncthingProperties, new ToolStripSeparator(), toggleFavorite,
+        openFileLocation.Click += (_, _) =>
+        {
+            if (openFileLocation.Tag is string located)
+                OpenEntryLocation(located);
+        };
+        folderMenu.Items.AddRange([openFileLocation, openInNewTab, openInExplorer, openInTerminal, gitMenu, syncthingShare, syncthingProperties, new ToolStripSeparator(), toggleFavorite,
             openWith, pinToStart, mountImage, ejectDrive, compressTo, extractAll, copyAsPath, properties, newFolderSeparator, newFolder,
             newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
@@ -474,9 +480,12 @@ internal sealed partial class ExplorerTab : TabPage
         };
         files.MouseUp += (_, e) =>
         {
-            if (e.Button == MouseButtons.Right && CanSearch)
+            if (e.Button == MouseButtons.Right && (CanSearch || IsSearchResults))
             {
                 object? entry = files.HitTest(e.Location).Item?.Tag;
+                // The results are no folder: only their entries have a menu.
+                if (IsSearchResults && entry is not FileSystemInfo)
+                    return;
                 ShowFolderMenu(files, e.Location, (entry as DirectoryInfo)?.FullName, entry as FileInfo);
             }
         };
@@ -777,7 +786,13 @@ internal sealed partial class ExplorerTab : TabPage
         string? itemPath = file?.FullName ?? path;
         properties.Tag = copyAsPath.Tag = itemPath;
         properties.Available = copyAsPath.Available = itemPath is not null;
-        newFolderSeparator.Available = fromList && (path is not null || file is not null);
+        // In the search results, each entry's menu leads to the folder it is in.
+        string? located = fromList && IsSearchResults ? file?.FullName ?? path : null;
+        openFileLocation.Tag = located;
+        openFileLocation.Available = located is not null;
+        if (fromList && IsSearchResults)
+            newFolder.Available = newTextDocument.Available = false;
+        newFolderSeparator.Available = fromList && !IsSearchResults && (path is not null || file is not null);
         PopulateOpenWith(file);
         if (path is not null)
             toggleFavorite.Text = favorites.Contains(Path.TrimEndingDirectorySeparator(path))
@@ -2723,14 +2738,14 @@ internal sealed partial class ExplorerTab : TabPage
             files.Left + Px(8),
             files.Top + files.Font.Height + Px(16));
 
-    internal void SetSearch(string pattern, string query, bool contents)
+    internal void SetSearch(string pattern, string query, SearchTarget target)
     {
         pattern = pattern.Trim();
         query = query.Trim();
         if (pattern is "" or "*.*")
             pattern = "*";
 
-        if (searchPattern == pattern && searchTerm == query && searchContents == contents)
+        if (searchPattern == pattern && searchTerm == query && searchTarget == target)
             return;
 
         // With no search term the option changes nothing yet.
@@ -2740,7 +2755,8 @@ internal sealed partial class ExplorerTab : TabPage
             contentResults.Clear();
         searchPattern = pattern;
         searchTerm = query;
-        searchContents = contents;
+        searchTarget = target;
+        searchKind = target == SearchTarget.Kinds ? FileKinds.Parse(query, out _) : null;
         if (sameResult)
             return;
         RenderFileRows();
@@ -2756,7 +2772,7 @@ internal sealed partial class ExplorerTab : TabPage
     private void AddVisibleRows(IEnumerable<ListViewItem> rows, bool filtered = true)
     {
         var items = (filtered && HasActiveSearch
-            ? rows.Where(item => item.Tag is FileInfo file && MatchesSearch(file))
+            ? rows.Where(item => item.Tag is FileSystemInfo entry && MatchesSearch(entry))
             : rows).ToArray();
         ApplyEntryIcons();
         AddFileTypeIcons(entryImages!, items);
@@ -2918,6 +2934,12 @@ internal sealed partial class ExplorerTab : TabPage
     {
         if (files.SelectedItems.Count != 1 || files.SelectedItems[0].Tag is not FileSystemInfo entry)
             return;
+
+        if (entry is DirectoryInfo found && IsSearchResults)
+        {
+            ShowFolder(found.FullName);
+            return;
+        }
 
         if (entry is DirectoryInfo directory && tree.SelectedNode is { } parent)
         {

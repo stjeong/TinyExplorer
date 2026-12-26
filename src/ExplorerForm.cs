@@ -67,6 +67,7 @@ internal sealed class ExplorerForm : Form
     private readonly ContextMenuStrip searchTargetMenu = new();
     private readonly ToolStripMenuItem searchNamesItem = new("파일명") { Checked = true };
     private readonly ToolStripMenuItem searchContentsItem = new("내용");
+    private readonly ToolStripMenuItem searchKindsItem = new("종류");
     private readonly StatusStrip status = new();
     private readonly TableLayoutPanel navigationBar = new() { Dock = DockStyle.Top, AutoSize = true };
     // Segoe Fluent Icons / MDL2 code points: Back, Forward, Up, Refresh.
@@ -271,9 +272,11 @@ internal sealed class ExplorerForm : Form
         navigationBar.Controls.Add(searchField, 5, 0);
         fileFilter.TextChanged += (_, _) => UpdateSearchResults();
         fileSearch.TextChanged += (_, _) => UpdateSearchResults();
-        searchNamesItem.Click += (_, _) => SetSearchTarget(contents: false);
-        searchContentsItem.Click += (_, _) => SetSearchTarget(contents: true);
-        searchTargetMenu.Items.AddRange([searchNamesItem, searchContentsItem]);
+        searchNamesItem.Click += (_, _) => SetSearchTarget(SearchTarget.Names);
+        searchContentsItem.Click += (_, _) => SetSearchTarget(SearchTarget.Contents);
+        searchKindsItem.Click += (_, _) => SetSearchTarget(SearchTarget.Kinds);
+        searchKindsItem.ToolTipText = "symlink, junction, hidden, readonly, empty, folder, image…";
+        searchTargetMenu.Items.AddRange([searchNamesItem, searchContentsItem, searchKindsItem]);
         searchTarget.FlatAppearance.BorderSize = 0;
         searchTarget.Click += (_, _) => searchTargetMenu.Show(searchTarget, new Point(0, searchTarget.Height));
         searchTarget.Paint += (_, e) => DrawChevron(e.Graphics, searchTarget);
@@ -393,12 +396,26 @@ internal sealed class ExplorerForm : Form
         Invalidate(invalidateChildren: true);
     }
 
-    private void SetSearchTarget(bool contents)
+    private SearchTarget CurrentSearchTarget => searchContentsItem.Checked ? SearchTarget.Contents
+        : searchKindsItem.Checked ? SearchTarget.Kinds : SearchTarget.Names;
+
+    private void SetSearchTarget(SearchTarget target)
     {
-        searchNamesItem.Checked = !contents;
-        searchContentsItem.Checked = contents;
-        searchTarget.Text = contents ? searchContentsItem.Text : searchNamesItem.Text;
-        fileSearch.PlaceholderText = fileSearch.AccessibleName = contents ? "파일 내용 검색" : "파일 이름 검색";
+        searchNamesItem.Checked = target == SearchTarget.Names;
+        searchContentsItem.Checked = target == SearchTarget.Contents;
+        searchKindsItem.Checked = target == SearchTarget.Kinds;
+        searchTarget.Text = target switch
+        {
+            SearchTarget.Contents => searchContentsItem.Text,
+            SearchTarget.Kinds => searchKindsItem.Text,
+            _ => searchNamesItem.Text
+        };
+        fileSearch.PlaceholderText = fileSearch.AccessibleName = target switch
+        {
+            SearchTarget.Contents => "파일 내용 검색",
+            SearchTarget.Kinds => "종류 (symlink, hidden, 폴더…)",
+            _ => "파일 이름 검색"
+        };
         UpdateSearchResults();
         fileSearch.Focus();
     }
@@ -1213,7 +1230,7 @@ internal sealed class ExplorerForm : Form
         // Enter in the search box searches this folder and all the folders below it.
         if (keyData == Keys.Enter && fileSearch.Focused && ActiveTab is { } searched)
         {
-            searched.SearchSubfolders(fileFilter.Text, fileSearch.Text, searchContentsItem.Checked);
+            searched.SearchSubfolders(fileFilter.Text, fileSearch.Text, CurrentSearchTarget);
             return true;
         }
 
@@ -1591,8 +1608,8 @@ internal sealed class ExplorerForm : Form
         // As wide as the longer choice, so the search box keeps its size; the right padding holds the chevron.
         searchTarget.Margin = new Padding(ScalePixels(4, dpi), 0, 0, 0);
         searchTarget.Padding = new Padding(0, 0, ScalePixels(16, dpi), 0);
-        searchTarget.Size = new Size(Math.Max(TextRenderer.MeasureText(searchNamesItem.Text, Font).Width,
-            TextRenderer.MeasureText(searchContentsItem.Text, Font).Width) + ScalePixels(20, dpi), textHeight);
+        searchTarget.Size = new Size(new[] { searchNamesItem, searchContentsItem, searchKindsItem }
+            .Max(item => TextRenderer.MeasureText(item.Text, Font).Width) + ScalePixels(20, dpi), textHeight);
         searchField.Padding = fieldPadding with { Right = ScalePixels(3, dpi) };
         navigationBar.RowStyles[0].Height = textHeight + fieldPadding.Vertical + 2 * fieldSpacing;
         tabs.ApplyDpi(dpi, fontSize);
@@ -2146,7 +2163,7 @@ internal sealed class ExplorerForm : Form
         }
 
         if (tab.CanSearch)
-            tab.SetSearch(fileFilter.Text, fileSearch.Text, searchContentsItem.Checked);
+            tab.SetSearch(fileFilter.Text, fileSearch.Text, CurrentSearchTarget);
         if (!updating)
         {
             string text = tab.FilteredFileCount is { } count ? $"{tab.Status}  |  검색 결과 {count:N0}개" : tab.Status;

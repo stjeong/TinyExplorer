@@ -13,22 +13,29 @@ internal sealed partial class ExplorerTab
     private readonly System.Windows.Forms.Timer contentTimer = new() { Interval = 300 };
     // What was found for the current search term, by path; out of date once the file's time or size differs.
     private readonly Dictionary<string, ContentResult> contentResults = new(StringComparer.OrdinalIgnoreCase);
-    private bool searchContents;
+    private SearchTarget searchTarget;
+    // For the "종류" choice: what the words name; null when a word names no kind, so nothing is listed.
+    private Func<FileSystemInfo, bool>? searchKind;
     private CancellationTokenSource? contentSearch;
 
     // Shown after the result count while files are being read.
     internal string? ContentSearchProgress { get; private set; }
 
-    private bool SearchesContents => searchContents && searchTerm.Length > 0;
+    private bool SearchesContents => searchTarget == SearchTarget.Contents && searchTerm.Length > 0;
 
-    private bool MatchesPattern(FileInfo file) =>
-        FileSystemName.MatchesSimpleExpression(searchPattern, file.Name, ignoreCase: true);
+    private bool SearchesKinds => searchTarget == SearchTarget.Kinds && searchTerm.Length > 0;
+
+    private bool MatchesPattern(FileSystemInfo entry) =>
+        FileSystemName.MatchesSimpleExpression(searchPattern, entry.Name, ignoreCase: true);
 
     // With * or ?, the whole name has to match the term; otherwise the term is anywhere in it.
     private bool MatchesName(FileInfo file) => NameMatches(searchTerm, file.Name);
 
-    private bool MatchesSearch(FileInfo file) => MatchesPattern(file) &&
-        (SearchesContents ? FindContentResult(file) is { Matches: true } : MatchesName(file));
+    // Folders are listed only by the "종류" search.
+    private bool MatchesSearch(FileSystemInfo entry) => MatchesPattern(entry) &&
+        (SearchesKinds ? searchKind?.Invoke(entry) == true
+            : entry is FileInfo file &&
+              (SearchesContents ? FindContentResult(file) is { Matches: true } : MatchesName(file)));
 
     private ContentResult? FindContentResult(FileInfo file) =>
         contentResults.TryGetValue(file.FullName, out ContentResult result) &&
