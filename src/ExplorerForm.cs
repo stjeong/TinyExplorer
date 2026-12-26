@@ -503,8 +503,12 @@ internal sealed class ExplorerForm : Form
         if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && ShellFileOperation.IsRunning(Handle))
         {
             e.Cancel = true;
-            MessageBox.Show(this, "파일 복사·이동·삭제가 아직 진행 중입니다.\n작업이 끝난 뒤에 창을 닫아 주세요.", "TinyExplorer",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            // A shell operation can hang for good (it retries a broken symbolic link forever), and its thread keeps
+            // TinyExplorer running even after every window closed; force quitting ends the process.
+            if (MessageForm.Show(this, "파일 복사·이동·삭제가 아직 진행 중입니다.\n작업이 끝난 뒤에 창을 닫아 주세요.\n\n" +
+                    "강제 종료하면 진행 중인 작업이 중간에 끊기고 TinyExplorer가 바로 종료됩니다.", "TinyExplorer",
+                    MessageBoxIcon.Information, ("확인", DialogResult.OK), ("강제 종료", DialogResult.Abort)) == DialogResult.Abort)
+                windows.ForceExit();
         }
         if (!e.Cancel)
             windows.SaveLastWindow(this);
@@ -524,7 +528,7 @@ internal sealed class ExplorerForm : Form
 
     private const int NcCalcSize = 0x0083; // WM_NCCALCSIZE
     private const int NcHitTest = 0x0084; // WM_NCHITTEST
-    private const int ClientHit = 1, CaptionHit = 2, TopHit = 12, TopLeftHit = 13, TopRightHit = 14;
+    private const int ClientHit = 1, CaptionHit = 2, SystemMenuHit = 3, TopHit = 12, TopLeftHit = 13, TopRightHit = 14;
 
     // Resize edge plus padded border, which a maximized window hangs off the screen by.
     private int FrameThickness =>
@@ -550,6 +554,16 @@ internal sealed class ExplorerForm : Form
         if (m.Msg == SystemCommand && ((int)m.WParam & 0xFFF0) == DockCommand && MainWindow is not null)
         {
             BeginInvoke(() => DockToMainWindow(tabs.Pages.ToArray()));
+            return;
+        }
+
+        // The program's icon left of the tabs is the window's system-menu icon: double-clicking it quits, as with
+        // the icon of a classic title bar. A single click does nothing, so the menu does not catch the second click.
+        const int NonClientLeftButtonDown = 0x00A1, NonClientLeftButtonDoubleClick = 0x00A3; // WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK
+        if (m.WParam == SystemMenuHit && m.Msg is NonClientLeftButtonDown or NonClientLeftButtonDoubleClick)
+        {
+            if (m.Msg == NonClientLeftButtonDoubleClick && !updating)
+                BeginInvoke(windows.ExitApplication);
             return;
         }
 
@@ -599,7 +613,7 @@ internal sealed class ExplorerForm : Form
             if (location.Y < border)
                 m.Result = location.X < border * 2 ? TopLeftHit : location.X >= ClientSize.Width - border * 2 ? TopRightHit : TopHit;
             else if (location.Y < tabs.Top + tabs.HeaderBottom)
-                m.Result = CaptionHit;
+                m.Result = location.X < tabs.Left + tabs.IconWidth ? SystemMenuHit : CaptionHit;
         }
     }
 
@@ -1297,9 +1311,9 @@ internal sealed class ExplorerForm : Form
             if (move)
             {
                 string[] folders = sources.Where(Directory.Exists).ToArray();
-                created = await ShellFileOperation.MoveAsync(sources, destination, Handle);
-                if (IsDisposed)
+                if (await FileTransfer.RunAsync(this, sources, destination, move: true) is not { } moved || IsDisposed)
                     return;
+                created = moved;
                 // A tab on a folder that moved away (or inside one) leaves it, as when it is deleted.
                 foreach (string folder in folders.Where(folder => !Directory.Exists(folder)))
                 {
@@ -1316,9 +1330,9 @@ internal sealed class ExplorerForm : Form
             }
             else
             {
-                created = await ShellFileOperation.CopyAsync(sources, destination, Handle);
-                if (IsDisposed)
+                if (await FileTransfer.RunAsync(this, sources, destination, move: false) is not { } copied || IsDisposed)
                     return;
+                created = copied;
             }
 
             // The pasted items become the selection, as in Windows Explorer.

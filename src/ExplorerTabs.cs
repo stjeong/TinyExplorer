@@ -248,7 +248,7 @@ internal sealed class ExplorerTabs : TabControl
     }
 
     // Room left of the first tab for the program's icon.
-    private int IconWidth => Px(IconMargin + IconSize + IconMargin / 2);
+    internal int IconWidth => Px(IconMargin + IconSize + IconMargin / 2);
     private const int IconSize = 16;
     private const int IconMargin = 12;
 

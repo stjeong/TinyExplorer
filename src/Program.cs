@@ -509,6 +509,15 @@ internal sealed class ExplorerWindowContext : ApplicationContext
             SaveSession();
     }
 
+    // Ends the process now, also while a file operation's thread is still running: the session is saved and
+    // TinyExplorer leaves DeskInfo's list first, as on a normal exit.
+    internal void ForceExit()
+    {
+        SaveSession();
+        DeskInfoRegistration.Unregister();
+        Environment.Exit(0);
+    }
+
     internal void ExitApplication()
     {
         SaveSession();

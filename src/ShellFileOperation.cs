@@ -70,7 +70,7 @@ internal static class ShellFileOperation
 
     // The name for a copy made beside its original: "name - Copy.ext", then "name - Copy (2).ext" and so on.
     // Names already given out are in taken, and the new one is added to it.
-    private static string NameForCopy(string source, HashSet<string> taken)
+    internal static string NameForCopy(string source, HashSet<string> taken)
     {
         string folder = Path.GetDirectoryName(source)!;
         string name = Path.GetFileName(source);

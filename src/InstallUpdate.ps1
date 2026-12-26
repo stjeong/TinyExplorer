@@ -3,6 +3,41 @@ $updates = [Collections.Generic.List[object]]::new()
 $lock = $null
 $preserveBackup = $false
 
+# Another program can hold a file for a while after TinyExplorer closed: Windows Error Reporting or a debugger
+# loads mscordaccore.dll to read a crash or hang dump, and antivirus scans new files. Such a file is retried for
+# up to 30 seconds before the update gives up.
+function Invoke-Retrying([scriptblock] $action, [string] $path) {
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            & $action
+            return
+        } catch {
+            # A .NET method's exception comes wrapped in PowerShell's MethodInvocationException.
+            $exception = $_.Exception
+            while ($exception -is [System.Management.Automation.MethodInvocationException] -and $exception.InnerException) {
+                $exception = $exception.InnerException
+            }
+            $sharing = $exception -is [System.IO.IOException] -and
+                ($exception.HResult -band 0xFFFF) -in 32, 33 # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+            if (!$sharing) { throw }
+            if ($attempt -ge 60) {
+                throw [System.IO.IOException]::new("$($exception.Message)`n$path", $exception)
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+
+function Test-SameContent([string] $first, [string] $second) {
+    try {
+        $a = [IO.File]::ReadAllBytes($first)
+        $b = [IO.File]::ReadAllBytes($second)
+        return $a.Length -eq $b.Length -and [Linq.Enumerable]::SequenceEqual([byte[]]$a, [byte[]]$b)
+    } catch {
+        return $false
+    }
+}
+
 try {
     $parent = Get-Process -Id $config.ParentPid -ErrorAction SilentlyContinue
     if ($parent -and !$parent.WaitForExit(30000)) {
@@ -32,14 +67,14 @@ try {
                 throw "The update destination contains a redirected file: $target"
             }
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($saved))
-            [IO.File]::Copy($target, $saved)
+            Invoke-Retrying { [IO.File]::Copy($target, $saved, $true) } $target
         }
         $temporary = Join-Path $folder ".tinyexplorer-$([guid]::NewGuid()).tmp"
         try {
             [IO.File]::Copy($file.FullName, $temporary)
             if ($exists) {
                 $updates.Add(@{ Target = $target; Backup = $saved; Existed = $true })
-                [IO.File]::Replace($temporary, $target, [NullString]::Value)
+                Invoke-Retrying { [IO.File]::Replace($temporary, $target, [NullString]::Value) } $target
             } else {
                 [IO.File]::Move($temporary, $target)
                 $updates.Add(@{ Target = $target; Backup = $saved; Existed = $false })
@@ -54,7 +89,9 @@ try {
         $entry = $updates[$i]
         try {
             if ($entry.Existed) {
-                [IO.File]::Copy($entry.Backup, $entry.Target, $true)
+                # A file whose replace failed is still the old one, often still held open: nothing to restore.
+                if (Test-SameContent $entry.Backup $entry.Target) { continue }
+                Invoke-Retrying { [IO.File]::Copy($entry.Backup, $entry.Target, $true) } $entry.Target
             } else {
                 [IO.File]::Delete($entry.Target)
             }

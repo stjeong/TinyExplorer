@@ -1895,11 +1895,8 @@ internal sealed partial class ExplorerTab : TabPage
 
         try
         {
-            nint owner = FindForm()?.Handle ?? Handle;
-            if (copy)
-                await ShellFileOperation.CopyAsync(sources, folder, owner);
-            else
-                await ShellFileOperation.MoveAsync(sources, folder, owner);
+            if (FindForm() is { } owner)
+                await FileTransfer.RunAsync(owner, sources, folder, move: !copy);
         }
         catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
         {

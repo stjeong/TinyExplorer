@@ -19,8 +19,17 @@ internal sealed class MessageForm : Form
         return form.ShowDialog(owner);
     }
 
+    // Buttons of its own: each label with the result it gives. The first is the default; Escape gives the first too.
+    internal static DialogResult Show(Form owner, string text, string caption, MessageBoxIcon icon,
+        params (string Label, DialogResult Result)[] choices)
+    {
+        using var form = new MessageForm(text, caption, MessageBoxButtons.OK, icon, MessageBoxDefaultButton.Button1, owner.Font,
+            [.. choices.Select(choice => CreateButton(choice.Label, choice.Result))]);
+        return form.ShowDialog(owner);
+    }
+
     internal MessageForm(string text, string caption, MessageBoxButtons buttonSet, MessageBoxIcon kind,
-        MessageBoxDefaultButton defaultButton, Font font)
+        MessageBoxDefaultButton defaultButton, Font font, Button[]? customChoices = null)
     {
         Text = caption;
         Font = font;
@@ -41,7 +50,7 @@ internal sealed class MessageForm : Form
             _ => StockIconId.Info
         };
         message.Text = text;
-        Button[] choices = buttonSet switch
+        Button[] choices = customChoices ?? buttonSet switch
         {
             MessageBoxButtons.OK => [CreateButton("확인", DialogResult.OK)],
             MessageBoxButtons.YesNo => [CreateButton("예(&Y)", DialogResult.Yes), CreateButton("아니요(&N)", DialogResult.No)],
@@ -50,8 +59,8 @@ internal sealed class MessageForm : Form
         buttons.Controls.AddRange(choices);
         Button initial = defaultButton == MessageBoxDefaultButton.Button2 ? choices[^1] : choices[0];
         AcceptButton = initial;
-        // Escape and the close button take the last, harmless choice.
-        CancelButton = choices[^1];
+        // Escape and the close button take the last, harmless choice; with buttons of its own, the first.
+        CancelButton = customChoices is null ? choices[^1] : choices[0];
 
         layout.Controls.Add(icon, 0, 0);
         layout.Controls.Add(message, 1, 0);
