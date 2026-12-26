@@ -17,6 +17,13 @@ internal static class SyncthingFolders
 
     internal static bool Contains(string path) => paths.Count > 0 && paths.Contains(Path.TrimEndingDirectorySeparator(path));
 
+    // After a folder was added here: reads the configuration again now, not when the ten seconds are up.
+    internal static void RefreshNow()
+    {
+        checkedAt = null;
+        Refresh();
+    }
+
     // Looks again, at most every ten seconds, so starting or stopping Syncthing or sharing another folder shows.
     internal static async void Refresh()
     {
@@ -71,7 +78,7 @@ internal static class SyncthingFolders
         }
     }
 
-    private static bool IsRunning()
+    internal static bool IsRunning()
     {
         Process[] processes = Process.GetProcessesByName("syncthing");
         foreach (Process process in processes)
@@ -80,7 +87,7 @@ internal static class SyncthingFolders
     }
 
     // Syncthing's own order: the environment variables, then its default place.
-    private static string ConfigurationFolder()
+    internal static string ConfigurationFolder()
     {
         foreach (string variable in new[] { "STCONFDIR", "STHOMEDIR" })
         {

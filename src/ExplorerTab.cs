@@ -49,6 +49,8 @@ internal sealed partial class ExplorerTab : TabPage
     private readonly ToolStripMenuItem compressTo = new("Compress to");
     private readonly ToolStripMenuItem pinToStart = new("Pin to Start");
     private readonly ToolStripMenuItem gitMenu = new("git");
+    private readonly ToolStripMenuItem syncthingShare = new("Syncthing 공유");
+    private readonly ToolStripMenuItem syncthingProperties = new("Syncthing 속성");
     private readonly ToolStripMenuItem gitSync = new("sync");
     private readonly ToolStripMenuItem gitCommit = new("commit");
     private readonly ToolStripMenuItem extractAll = new("Extract All...");
@@ -370,6 +372,16 @@ internal sealed partial class ExplorerTab : TabPage
                 _ = CommitRepositoryAsync(path);
         };
         gitMenu.DropDownItems.AddRange([gitSync, gitCommit]);
+        syncthingShare.Click += (_, _) =>
+        {
+            if (folderMenu.Tag is string path)
+                _ = ShareWithSyncthingAsync(path);
+        };
+        syncthingProperties.Click += (_, _) =>
+        {
+            if (folderMenu.Tag is string path)
+                _ = ShowSyncthingPropertiesAsync(path);
+        };
         toggleFavorite.Click += (_, _) =>
         {
             if (folderMenu.Tag is string path)
@@ -446,7 +458,7 @@ internal sealed partial class ExplorerTab : TabPage
             if (extractAll.Tag is string archive)
                 ExtractArchive(archive);
         };
-        folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, gitMenu, new ToolStripSeparator(), toggleFavorite,
+        folderMenu.Items.AddRange([openInNewTab, openInExplorer, openInTerminal, gitMenu, syncthingShare, syncthingProperties, new ToolStripSeparator(), toggleFavorite,
             openWith, pinToStart, mountImage, ejectDrive, compressTo, extractAll, copyAsPath, properties, newFolderSeparator, newFolder,
             newTextDocument]);
         tree.NodeMouseClick += (_, e) =>
@@ -640,6 +652,82 @@ internal sealed partial class ExplorerTab : TabPage
         });
     }
 
+    private async Task ShareWithSyncthingAsync(string path)
+    {
+        const string caption = "Syncthing 공유";
+        Form? owner = FindForm();
+        SyncthingShare.Setup setup;
+        try
+        {
+            setup = await SyncthingShare.LoadAsync();
+        }
+        catch (Exception ex) when (IsSyncthingError(ex))
+        {
+            MessageBox.Show(owner, $"Syncthing에 연결할 수 없습니다.\n{ex.Message}", caption, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        // Added to Syncthing but shared with no other device yet: the devices are chosen in its own folder settings.
+        if (setup.FindFolder(path) is { } existing)
+        {
+            if (MessageBox.Show(owner, $"이 폴더는 이미 Syncthing에 \"{existing}\"(으)로 등록되어 있습니다.\n{path}\n\n" +
+                    "Syncthing 웹 화면을 열어 이 폴더의 속성을 바꾸시겠습니까?", caption,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                OpenSyncthingGui(setup, existing);
+            return;
+        }
+
+        using var dialog = new SyncthingShareForm(path, setup.Devices, files.Font);
+        if (dialog.ShowDialog(owner) != DialogResult.OK)
+            return;
+        try
+        {
+            await SyncthingShare.AddFolderAsync(setup, path, dialog.FolderLabel, dialog.SelectedDevices.ToArray());
+        }
+        catch (Exception ex) when (IsSyncthingError(ex))
+        {
+            MessageBox.Show(owner, $"Syncthing에 폴더를 등록할 수 없습니다.\n{ex.Message}", caption, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        SyncthingFolders.RefreshNow();
+    }
+
+    private async Task ShowSyncthingPropertiesAsync(string path)
+    {
+        SyncthingShare.Setup setup;
+        try
+        {
+            setup = await SyncthingShare.LoadAsync();
+        }
+        catch (Exception ex) when (IsSyncthingError(ex))
+        {
+            MessageBox.Show(FindForm(), $"Syncthing에 연결할 수 없습니다.\n{ex.Message}", "Syncthing 속성",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        OpenSyncthingGui(setup, setup.FindFolder(path));
+    }
+
+    // Syncthing's web page cannot be opened on a folder's settings (the address carries only the language), so it opens
+    // on its folder list and the notice says which folder to open there.
+    private void OpenSyncthingGui(SyncthingShare.Setup setup, string? label)
+    {
+        try
+        {
+            using var browser = Process.Start(new ProcessStartInfo(setup.Address.ToString()) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(FindForm(), $"웹 브라우저를 열 수 없습니다.\n{setup.Address}\n{ex.Message}", "Syncthing 속성",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        if (label is not null)
+            ShowNotice($"Syncthing 웹 화면에서 \"{label}\" 폴더를 펼친 뒤 \"편집\"을 누르면 속성 창이 열립니다.");
+    }
+
+    private static bool IsSyncthingError(Exception ex) => ex is HttpRequestException or TaskCanceledException or IOException
+        or UnauthorizedAccessException or System.Xml.XmlException or System.Text.Json.JsonException or InvalidOperationException;
+
     private void ShowFolderMenu(Control source, Point location, string? path, FileInfo? file = null)
     {
         folderMenu.Tag = path;
@@ -654,6 +742,11 @@ internal sealed partial class ExplorerTab : TabPage
         // Offered on a tree folder that is a git working tree's root.
         gitMenu.Available = !fromList && path is not null && GitSync.IsRepositoryRoot(path);
         gitMenu.Enabled = path is null || !busyRepositories.Contains(Path.TrimEndingDirectorySeparator(path));
+        // Offered on a tree folder while Syncthing runs: Share for a folder it does not share yet, Properties for one it does.
+        bool syncthingFolder = !fromList && path is not null && SyncthingShare.IsRunning;
+        bool shared = path is not null && SyncthingFolders.Contains(path);
+        syncthingShare.Available = syncthingFolder && !shared;
+        syncthingProperties.Available = syncthingFolder && shared;
         // Compress takes the selected rows when the clicked row is one of them, else just the clicked row.
         string? clicked = fromList ? file?.FullName ?? path : null;
         string[] toCompress = clicked is null ? []
