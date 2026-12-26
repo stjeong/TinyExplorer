@@ -17,6 +17,20 @@ internal static class SyncthingFolders
 
     internal static bool Contains(string path) => paths.Count > 0 && paths.Contains(Path.TrimEndingDirectorySeparator(path));
 
+    // Whether the folder or one of the folders above it is shared, so Syncthing already syncs what is in it.
+    internal static bool ContainsOrIsInside(string path)
+    {
+        if (paths.Count == 0)
+            return false;
+        for (string? folder = Path.TrimEndingDirectorySeparator(path); !string.IsNullOrEmpty(folder);
+             folder = Path.GetDirectoryName(folder))
+        {
+            if (paths.Contains(Path.TrimEndingDirectorySeparator(folder)))
+                return true;
+        }
+        return false;
+    }
+
     // After a folder was added here: reads the configuration again now, not when the ten seconds are up.
     internal static void RefreshNow()
     {

@@ -742,10 +742,11 @@ internal sealed partial class ExplorerTab : TabPage
         // Offered on a tree folder that is a git working tree's root.
         gitMenu.Available = !fromList && path is not null && GitSync.IsRepositoryRoot(path);
         gitMenu.Enabled = path is null || !busyRepositories.Contains(Path.TrimEndingDirectorySeparator(path));
-        // Offered on a tree folder while Syncthing runs: Share for a folder it does not share yet, Properties for one it does.
+        // Offered on a tree folder while Syncthing runs: Share for a folder that neither it nor a folder above it is
+        // shared, Properties for a shared folder itself.
         bool syncthingFolder = !fromList && path is not null && SyncthingShare.IsRunning;
         bool shared = path is not null && SyncthingFolders.Contains(path);
-        syncthingShare.Available = syncthingFolder && !shared;
+        syncthingShare.Available = syncthingFolder && !SyncthingFolders.ContainsOrIsInside(path!);
         syncthingProperties.Available = syncthingFolder && shared;
         // Compress takes the selected rows when the clicked row is one of them, else just the clicked row.
         string? clicked = fromList ? file?.FullName ?? path : null;
