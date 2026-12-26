@@ -1210,6 +1210,13 @@ internal sealed class ExplorerForm : Form
             return true;
         }
 
+        // Enter in the search box searches this folder and all the folders below it.
+        if (keyData == Keys.Enter && fileSearch.Focused && ActiveTab is { } searched)
+        {
+            searched.SearchSubfolders(fileFilter.Text, fileSearch.Text, searchContentsItem.Checked);
+            return true;
+        }
+
         if (keyData == Keys.Enter && address.Focused)
         {
             OpenAddress();
@@ -2060,8 +2067,10 @@ internal sealed class ExplorerForm : Form
     private void UpdateHeader()
     {
         ExplorerTab? tab = ActiveTab;
-        address.Text = tab?.IsThisPc == true ? ExplorerTab.ThisPcTitle : tab?.CurrentPath ?? "";
-        fileFilter.Enabled = fileSearch.Enabled = searchTarget.Enabled = tab?.CanSearch == true;
+        address.Text = tab?.IsThisPc == true ? ExplorerTab.ThisPcTitle
+            : tab?.IsSearchResults == true ? $"{ExplorerTab.SearchResultsTitle}: {tab.SearchResultsRoot}"
+            : tab?.CurrentPath ?? "";
+        fileFilter.Enabled = fileSearch.Enabled = searchTarget.Enabled = tab?.CanSearch == true || tab?.IsSearchResults == true;
         UpdateFolderWatch(tab);
         UpdateSearchResults();
         closeTab.Enabled = tab is not null;

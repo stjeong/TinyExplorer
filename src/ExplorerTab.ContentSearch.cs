@@ -24,7 +24,8 @@ internal sealed partial class ExplorerTab
     private bool MatchesPattern(FileInfo file) =>
         FileSystemName.MatchesSimpleExpression(searchPattern, file.Name, ignoreCase: true);
 
-    private bool MatchesName(FileInfo file) => file.Name.Contains(searchTerm, StringComparison.OrdinalIgnoreCase);
+    // With * or ?, the whole name has to match the term; otherwise the term is anywhere in it.
+    private bool MatchesName(FileInfo file) => NameMatches(searchTerm, file.Name);
 
     private bool MatchesSearch(FileInfo file) => MatchesPattern(file) &&
         (SearchesContents ? FindContentResult(file) is { Matches: true } : MatchesName(file));

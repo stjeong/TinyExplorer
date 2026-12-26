@@ -290,7 +290,8 @@ internal sealed partial class ExplorerTab : TabPage
         // ColumnReordered comes before the header applies the new order, so read it afterwards.
         files.ColumnReordered += (_, _) => files.BeginInvoke(() =>
         {
-            if (!files.IsDisposed)
+            // The order saved is that of the three usual columns, not with the search results' "위치".
+            if (!files.IsDisposed && locationColumn is null)
                 ColumnOrderChanged?.Invoke(ColumnOrder);
         });
         files.ColumnClick += (_, e) =>
@@ -333,6 +334,8 @@ internal sealed partial class ExplorerTab : TabPage
         {
             if (!reorderingTree && e.Node is { Tag: string } node)
                 ShowLocation(node, pendingSelection);
+            else if (!reorderingTree && e.Node is { } results && results == searchResultsNode)
+                ShowLocation(results);
         };
         tree.MouseDown += (_, e) =>
         {
@@ -1038,6 +1041,8 @@ internal sealed partial class ExplorerTab : TabPage
         files.Columns[0].Width = ColumnWidth(300);
         files.Columns[1].Width = ColumnWidth(100);
         files.Columns[2].Width = ColumnWidth(185);
+        if (locationColumn is not null)
+            locationColumn.Width = ColumnWidth(320);
         ListViewSortHeader.Set(files, files.ListViewItemSorter is null ? null : entrySorter.Sort);
     }
 
@@ -2068,7 +2073,8 @@ internal sealed partial class ExplorerTab : TabPage
     {
         string[] expanded = EnumerateTreeNodes().Where(node => node.IsExpanded).Select(node => node.Tag)
             .OfType<string>().ToArray();
-        return new TreeState(CurrentPath, expanded, directRoot?.Tag as string);
+        // A tab showing search results comes back on the folder that was searched.
+        return new TreeState(IsSearchResults ? SearchResultsRoot : CurrentPath, expanded, directRoot?.Tag as string);
     }
 
     private IEnumerable<TreeNode> EnumerateTreeNodes()
@@ -2234,7 +2240,7 @@ internal sealed partial class ExplorerTab : TabPage
     }
 
     private IEnumerable<TreeNode> DriveNodes => tree.Nodes.Cast<TreeNode>()
-        .Where(node => node != thisPcNode && node != directRoot);
+        .Where(node => node != thisPcNode && node != directRoot && node != searchResultsNode);
 
     private void LoadDrives()
     {
@@ -2328,11 +2334,20 @@ internal sealed partial class ExplorerTab : TabPage
             return;
         }
 
+        // The results are not a folder: showing them again (F5 too) searches again.
+        if (node == searchResultsNode)
+        {
+            ShowSearchResults();
+            return;
+        }
+
         if (!refreshOnly)
         {
             selectFirstAfterLoad = false;
             notice = null;
         }
+        CancelSubfolderSearch();
+        ShowLocationColumn(false);
         CancelFolderLoad();
         if (!refreshOnly)
         {
@@ -2738,9 +2753,9 @@ internal sealed partial class ExplorerTab : TabPage
         AddVisibleRows(folderRows);
     }
 
-    private void AddVisibleRows(IEnumerable<ListViewItem> rows)
+    private void AddVisibleRows(IEnumerable<ListViewItem> rows, bool filtered = true)
     {
-        var items = (HasActiveSearch
+        var items = (filtered && HasActiveSearch
             ? rows.Where(item => item.Tag is FileInfo file && MatchesSearch(file))
             : rows).ToArray();
         ApplyEntryIcons();
@@ -2775,7 +2790,10 @@ internal sealed partial class ExplorerTab : TabPage
             if (x is not TreeNode first || y is not TreeNode second)
                 return 0;
 
-            // Keep the overview above the alphabetically ordered drive nodes.
+            // Search Results first, then the overview, above the alphabetically ordered drive nodes.
+            int resultsOrder = (second.Tag == SearchResultsTag).CompareTo(first.Tag == SearchResultsTag);
+            if (resultsOrder != 0)
+                return resultsOrder;
             int overviewOrder = (second.Tag as string == ThisPc).CompareTo(first.Tag as string == ThisPc);
             return overviewOrder != 0 ? overviewOrder : FolderSort.CompareNames(first.Text, second.Text);
         }
