@@ -65,6 +65,18 @@ internal sealed class ExplorerForm : Form
         Enabled = false
     };
     private readonly ContextMenuStrip searchTargetMenu = new();
+    // With "종류" chosen, the search box is a combo box: this arrow, or Alt+Down or F4, opens the list of kinds,
+    // and a kind can still be typed.
+    private readonly Button kindsButton = new()
+    {
+        AccessibleName = "종류 목록",
+        FlatStyle = FlatStyle.Flat,
+        Anchor = AnchorStyles.Right,
+        Cursor = Cursors.Hand,
+        Visible = false,
+        TabStop = false
+    };
+    private readonly ContextMenuStrip kindsMenu = new();
     private readonly ToolStripMenuItem searchNamesItem = new("파일명") { Checked = true };
     private readonly ToolStripMenuItem searchContentsItem = new("내용");
     private readonly ToolStripMenuItem searchKindsItem = new("종류");
@@ -230,9 +242,11 @@ internal sealed class ExplorerForm : Form
         addressField = CreateField(address);
         filterField = CreateField(fileFilter);
         searchField = CreateField(fileSearch);
-        searchField.ColumnCount = 2;
+        searchField.ColumnCount = 3;
         searchField.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        searchField.Controls.Add(searchTarget, 1, 0);
+        searchField.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        searchField.Controls.Add(kindsButton, 1, 0);
+        searchField.Controls.Add(searchTarget, 2, 0);
         navigationButtons.Controls.AddRange([backButton, forwardButton, upButton, refreshButton, uNoteButton, controlPanelButton]);
         backButton.Click += (_, _) => ActiveTab?.GoBack();
         forwardButton.Click += (_, _) => ActiveTab?.GoForward();
@@ -280,6 +294,23 @@ internal sealed class ExplorerForm : Form
         searchTarget.FlatAppearance.BorderSize = 0;
         searchTarget.Click += (_, _) => searchTargetMenu.Show(searchTarget, new Point(0, searchTarget.Height));
         searchTarget.Paint += (_, e) => DrawChevron(e.Graphics, searchTarget);
+        foreach ((string name, string description) in FileKinds.List)
+        {
+            var item = new ToolStripMenuItem(name) { ShortcutKeyDisplayString = description };
+            item.Click += (_, _) => ChooseKind(name);
+            kindsMenu.Items.Add(item);
+        }
+        kindsButton.FlatAppearance.BorderSize = 0;
+        kindsButton.Click += (_, _) => ShowKindsList();
+        kindsButton.Paint += (_, e) => DrawChevron(e.Graphics, kindsButton, centred: true);
+        fileSearch.KeyDown += (_, e) =>
+        {
+            if (searchKindsItem.Checked && e.KeyData is (Keys.Alt | Keys.Down) or Keys.F4)
+            {
+                e.SuppressKeyPress = true;
+                ShowKindsList();
+            }
+        };
         // The toolbar's empty space moves the window, like the title bar above it.
         navigationBar.MouseDown += MoveWindowFromToolbar;
         navigationButtons.MouseDown += MoveWindowFromToolbar;
@@ -373,8 +404,10 @@ internal sealed class ExplorerForm : Form
             if (input.Parent is { } field)
                 field.BackColor = ExplorerColors.Surface;
         }
-        searchTarget.BackColor = ExplorerColors.Surface;
-        searchTarget.ForeColor = ExplorerColors.Text;
+        searchTarget.BackColor = kindsButton.BackColor = ExplorerColors.Surface;
+        searchTarget.ForeColor = kindsButton.ForeColor = ExplorerColors.Text;
+        kindsButton.FlatAppearance.MouseOverBackColor = ExplorerColors.Hover;
+        kindsButton.FlatAppearance.MouseDownBackColor = ExplorerColors.Pressed;
         searchTarget.FlatAppearance.MouseOverBackColor = ExplorerColors.Hover;
         searchTarget.FlatAppearance.MouseDownBackColor = ExplorerColors.Pressed;
         SetAddressLabelHover(false);
@@ -410,6 +443,7 @@ internal sealed class ExplorerForm : Form
             SearchTarget.Kinds => searchKindsItem.Text,
             _ => searchNamesItem.Text
         };
+        kindsButton.Visible = target == SearchTarget.Kinds;
         fileSearch.PlaceholderText = fileSearch.AccessibleName = target switch
         {
             SearchTarget.Contents => "파일 내용 검색",
@@ -420,12 +454,31 @@ internal sealed class ExplorerForm : Form
         fileSearch.Focus();
     }
 
-    // A "v" in the control's right padding, in its text colour.
-    private void DrawChevron(Graphics graphics, Control label)
+    // Opens the kinds below the search box, the one typed checked.
+    private void ShowKindsList()
+    {
+        if (!fileSearch.Enabled)
+            return;
+        string typed = fileSearch.Text.Trim();
+        foreach (ToolStripMenuItem item in kindsMenu.Items.OfType<ToolStripMenuItem>())
+            item.Checked = string.Equals(item.Text, typed, StringComparison.OrdinalIgnoreCase);
+        MenuLayout.ApplyDpi(kindsMenu, Font, DeviceDpi);
+        kindsMenu.Show(searchField, new Point(0, searchField.Height));
+    }
+
+    private void ChooseKind(string name)
+    {
+        fileSearch.Text = name;
+        fileSearch.Focus();
+        fileSearch.Select(name.Length, 0);
+    }
+
+    // A "v" in the control's right padding (or its middle), in its text colour.
+    private void DrawChevron(Graphics graphics, Control label, bool centred = false)
     {
         int width = ScalePixels(8, DeviceDpi);
         int height = Math.Max(1, width / 2);
-        int right = label.Width - label.Padding.Right + ScalePixels(4, DeviceDpi);
+        int right = centred ? (label.Width - width) / 2 : label.Width - label.Padding.Right + ScalePixels(4, DeviceDpi);
         int top = (label.Height - height) / 2;
         using var pen = new Pen(label.Enabled ? label.ForeColor : ExplorerColors.DisabledText, Math.Max(1f, DeviceDpi / 96f));
         System.Drawing.Drawing2D.SmoothingMode previous = graphics.SmoothingMode;
@@ -1091,6 +1144,7 @@ internal sealed class ExplorerForm : Form
             addressMenu.Dispose();
             layoutMenu.Dispose();
             searchTargetMenu.Dispose();
+            kindsMenu.Dispose();
             StartMenuApp.Changed -= OnStartMenuAppChanged;
         }
         base.Dispose(disposing);
@@ -1607,6 +1661,8 @@ internal sealed class ExplorerForm : Form
         address.Height = fileFilter.Height = fileSearch.Height = lineHeight;
         // As wide as the longer choice, so the search box keeps its size; the right padding holds the chevron.
         searchTarget.Margin = new Padding(ScalePixels(4, dpi), 0, 0, 0);
+        kindsButton.Margin = new Padding(ScalePixels(2, dpi), 0, 0, 0);
+        kindsButton.Size = new Size(ScalePixels(20, dpi), textHeight);
         searchTarget.Padding = new Padding(0, 0, ScalePixels(16, dpi), 0);
         searchTarget.Size = new Size(new[] { searchNamesItem, searchContentsItem, searchKindsItem }
             .Max(item => TextRenderer.MeasureText(item.Text, Font).Width) + ScalePixels(20, dpi), textHeight);
@@ -2087,7 +2143,7 @@ internal sealed class ExplorerForm : Form
         address.Text = tab?.IsThisPc == true ? ExplorerTab.ThisPcTitle
             : tab?.IsSearchResults == true ? $"{ExplorerTab.SearchResultsTitle}: {tab.SearchResultsRoot}"
             : tab?.CurrentPath ?? "";
-        fileFilter.Enabled = fileSearch.Enabled = searchTarget.Enabled = tab?.CanSearch == true || tab?.IsSearchResults == true;
+        fileFilter.Enabled = fileSearch.Enabled = searchTarget.Enabled = kindsButton.Enabled = tab?.CanSearch == true || tab?.IsSearchResults == true;
         UpdateFolderWatch(tab);
         UpdateSearchResults();
         closeTab.Enabled = tab is not null;
