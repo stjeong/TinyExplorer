@@ -10,10 +10,10 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
     private const uint NoConfirmation = 0x0010;
     private const uint NoErrorUi = 0x0400;
     private const uint WarnBeforePermanentDelete = 0x4000;
-    private const uint ShowElevationPrompt = 0x00040000;
     private const uint RecycleOnDelete = 0x00080000;
     private const uint EarlyFailure = 0x00100000;
     private const uint AddUndoRecord = 0x20000000;
+    private const int RequiresElevation = unchecked((int)0x80270002); // COPYENGINE_E_REQUIRES_ELEVATION
     private const int SourceAccessDenied = unchecked((int)0x80270021);
     private const int SourceInUse = unchecked((int)0x80270027); // COPYENGINE_E_SHARING_VIOLATION_SRC
     private const int AccessDenied = unchecked((int)0x80070005);
@@ -22,66 +22,155 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
 
     internal string OriginalPath { get; } = originalPath;
 
-    // Null when the user cancelled.
-    internal static RecycledEntry? Recycle(string path, nint owner)
-    {
-        var result = new DeleteResult(permanent: false);
-        if (!Delete(path, owner, WarnBeforePermanentDelete | RecycleOnDelete | AddUndoRecord, result))
-            return null;
-        return result.RecycledItem is { } recycledItem
-            ? new RecycledEntry(path, recycledItem)
-            : throw new IOException("Windows 휴지통에서 삭제된 항목을 확인할 수 없습니다.");
-    }
+    // Null when the user cancelled. Throws ElevationRequiredException when only an administrator may delete it.
+    internal static RecycledEntry? Recycle(string path, nint owner) =>
+        DeleteAll([path], owner, permanent: false, elevated: false) is { } outcomes ? Unwrap(outcomes[0]) : null;
 
     // Deletes without the Recycle Bin, so nothing can bring the item back. False when the user cancelled.
     internal static bool DeletePermanently(string path, nint owner)
     {
-        if (!Delete(path, owner, 0, new DeleteResult(permanent: true)))
+        if (DeleteAll([path], owner, permanent: true, elevated: false) is not { } outcomes)
             return false;
-        return !Path.Exists(path) ? true : throw new IOException("항목을 삭제하지 못했습니다.");
+        Unwrap(outcomes[0]);
+        return true;
     }
 
-    // False when the user cancelled; throws when Windows could not delete the item.
-    private static bool Delete(string path, nint owner, uint flags, DeleteResult result)
+    // Deletes, as an administrator, items only an administrator may delete (most folders under Program Files):
+    // Windows asks once, with its UAC prompt, for all of them. Null when the prompt was declined or the delete
+    // cancelled; otherwise, for each path in order, the recycled entry (null for a permanent delete) or the error.
+    internal static Outcome[]? DeleteAsAdministrator(string[] paths, nint owner, bool permanent) =>
+        DeleteAll(paths, owner, permanent, elevated: true);
+
+    internal readonly record struct Outcome(RecycledEntry? Recycled, Exception? Error);
+
+    private static RecycledEntry? Unwrap(Outcome outcome) =>
+        outcome.Error is { } error ? throw error : outcome.Recycled;
+
+    // Null when the user cancelled; else one outcome per path.
+    private static Outcome[]? DeleteAll(string[] paths, nint owner, bool permanent, bool elevated)
     {
-        var source = CreateItem(path);
-        var operation = CreateOperation();
+        IFileOperation operation;
         try
         {
-            operation.SetOwnerWindow(owner);
-            operation.SetOperationFlags(NoConfirmation | NoErrorUi | ShowElevationPrompt | EarlyFailure | flags);
-            operation.DeleteItem(source, result);
-            operation.PerformOperations();
-            operation.GetAnyOperationsAborted(out bool aborted);
-            if (result.RecycledItem is not null)
-                return true;
-            if (result.DeleteError is ShellUserCancelled or UserCancelled)
-                return false;
-            if (aborted && result.DeleteError == 0)
-                return false;
-            if (result.DeleteError < 0)
-                Marshal.ThrowExceptionForHR(result.DeleteError);
-            return true;
+            operation = elevated ? CreateElevatedOperation(owner) : CreateOperation();
         }
         catch (COMException ex) when (ex.HResult is ShellUserCancelled or UserCancelled)
         {
-            return false;
+            return null;
         }
-        // Windows has no text of its own for this code.
-        catch (Exception ex) when (ex.HResult == SourceInUse)
+
+        var sources = new List<IShellItem>();
+        var results = new DeleteResult[paths.Length];
+        try
         {
-            throw new IOException("다른 프로그램이 사용 중인 파일이 있어 삭제하지 못했습니다.", ex);
-        }
-        catch (Exception ex) when (ex.HResult is SourceAccessDenied or AccessDenied)
-        {
-            throw new UnauthorizedAccessException(
-                "Windows가 항목의 삭제 권한을 거부했습니다. 폴더와 상위 폴더의 보안 권한을 확인하세요.", ex);
+            operation.SetOwnerWindow(owner);
+            // Without the shell's own elevation prompt: an item that needs it fails with RequiresElevation, and the app
+            // asks once for all such items before deleting them as an administrator.
+            uint flags = NoConfirmation | NoErrorUi | EarlyFailure |
+                (permanent ? 0 : WarnBeforePermanentDelete | RecycleOnDelete | AddUndoRecord);
+            operation.SetOperationFlags(flags);
+            for (int index = 0; index < paths.Length; index++)
+            {
+                IShellItem source = CreateItem(paths[index]);
+                sources.Add(source);
+                results[index] = new DeleteResult(permanent);
+                operation.DeleteItem(source, results[index]);
+            }
+
+            bool aborted;
+            try
+            {
+                operation.PerformOperations();
+                operation.GetAnyOperationsAborted(out aborted);
+            }
+            catch (COMException ex) when (ex.HResult is ShellUserCancelled or UserCancelled)
+            {
+                return null;
+            }
+            // One item with an error (EarlyFailure) stops the rest; each sink then tells what became of its item.
+            catch (COMException ex) when (paths.Length == 1)
+            {
+                return [new Outcome(null, Describe(ex.HResult, ex, elevated))];
+            }
+            catch (COMException)
+            {
+                aborted = true;
+            }
+
+            // A single item the user stopped before it started is a cancel, not an error.
+            if (paths.Length == 1 && aborted && results[0].DeleteError == 0 && results[0].RecycledItem is null &&
+                Path.Exists(paths[0]))
+                return null;
+
+            var outcomes = new Outcome[paths.Length];
+            for (int index = 0; index < paths.Length; index++)
+            {
+                DeleteResult result = results[index];
+                if (result.DeleteError is ShellUserCancelled or UserCancelled)
+                    return null;
+                outcomes[index] = result.RecycledItem is { } recycled ? new Outcome(new RecycledEntry(paths[index], recycled), null)
+                    : result.DeleteError < 0 ? new Outcome(null, Describe(result.DeleteError, null, elevated))
+                    : Path.Exists(paths[index]) ? new Outcome(null, new IOException("항목을 삭제하지 못했습니다."))
+                    : !permanent ? new Outcome(null, new IOException("Windows 휴지통에서 삭제된 항목을 확인할 수 없습니다."))
+                    : default;
+            }
+            return outcomes;
         }
         finally
         {
             Marshal.ReleaseComObject(operation);
-            Marshal.ReleaseComObject(source);
+            foreach (IShellItem source in sources)
+                Marshal.ReleaseComObject(source);
         }
+    }
+
+    // The copy engine's codes share their facility number with Network Access Protection, so Windows describes
+    // some of them with NAP's texts ("An SoH was missing from the NAP packet." for the need of administrator
+    // rights); these get texts of their own. Access denied to this process, not run as an administrator, may be
+    // granted to an administrator (most folders under Program Files), so it is offered to delete it as one.
+    private static Exception Describe(int error, Exception? inner, bool elevated) => error switch
+    {
+        RequiresElevation or SourceAccessDenied or AccessDenied when !elevated && !Environment.IsPrivilegedProcess =>
+            new ElevationRequiredException(inner),
+        SourceInUse => new IOException("다른 프로그램이 사용 중인 파일이 있어 삭제하지 못했습니다.", inner),
+        RequiresElevation or SourceAccessDenied or AccessDenied => new UnauthorizedAccessException(
+            "Windows가 항목의 삭제 권한을 거부했습니다. 폴더와 상위 폴더의 보안 권한을 확인하세요.", inner),
+        _ when (error & 0xFFFF0000) == 0x80270000 =>
+            new IOException($"Windows 파일 작업 오류 (0x{error:X8})", inner),
+        _ => inner ?? Marshal.GetExceptionForHR(error) ?? new IOException($"오류 0x{error:X8}")
+    };
+
+    // The shell's file operation object, run as an administrator through the COM elevation moniker; Windows shows
+    // its UAC prompt over the owner window.
+    private static IFileOperation CreateElevatedOperation(nint owner)
+    {
+        var options = new BindOptions3
+        {
+            Size = (uint)Marshal.SizeOf<BindOptions3>(),
+            ClassContext = 4, // CLSCTX_LOCAL_SERVER
+            Window = owner
+        };
+        Guid id = typeof(IFileOperation).GUID;
+        CoGetObject("Elevation:Administrator!new:{3AD05575-8857-4850-9277-11B85BDB8E09}", ref options, in id, out object created);
+        return (IFileOperation)created;
+    }
+
+    [DllImport("ole32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = false)]
+    private static extern void CoGetObject(string name, ref BindOptions3 options, in Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out object result);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BindOptions3
+    {
+        public uint Size;
+        public uint Flags;
+        public uint Mode;
+        public uint TickCountDeadline;
+        public uint TrackFlags;
+        public uint ClassContext;
+        public uint Locale;
+        public nint ServerInfo;
+        public nint Window;
     }
 
     internal void Restore(nint owner)
@@ -261,3 +350,7 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
         public void ResumeTimer() { }
     }
 }
+
+// Windows lets only an administrator delete the item.
+internal sealed class ElevationRequiredException(Exception? inner)
+    : IOException("관리자 권한이 있어야 삭제할 수 있습니다.", inner);

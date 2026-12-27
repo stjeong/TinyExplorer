@@ -1501,19 +1501,55 @@ internal sealed class ExplorerForm : Form
 
             changingFiles = false;
             var failures = new List<string>();
+            var needAdministrator = new List<FileSystemInfo>();
             bool movedAny = false;
+            bool cancelled = false;
             foreach (FileSystemInfo entry in entries)
             {
                 try
                 {
-                    if (!await TryDeleteAsync(entry.FullName, permanent))
+                    if (!await TryDeleteAsync(entry.FullName, permanent, asAdministrator: false))
+                    {
+                        cancelled = true;
                         break;
+                    }
 
                     movedAny = true;
+                }
+                catch (ElevationRequiredException)
+                {
+                    needAdministrator.Add(entry);
                 }
                 catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
                 {
                     failures.Add($"{entry.Name} — {ex.Message}");
+                }
+            }
+
+            // Those only an administrator may delete go together, after one question and one UAC prompt.
+            if (!cancelled && needAdministrator.Count > 0 && !IsDisposed)
+            {
+                string[] paths = needAdministrator.Select(entry => entry.FullName).ToArray();
+                RecycledEntry.Outcome[]? outcomes = null;
+                try
+                {
+                    outcomes = await DeleteAsAdministratorAsync(paths, permanent);
+                }
+                catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException)
+                {
+                    failures.AddRange(needAdministrator.Select(entry => $"{entry.Name} — {ex.Message}"));
+                }
+                for (int index = 0; index < (outcomes?.Length ?? 0); index++)
+                {
+                    RecycledEntry.Outcome outcome = outcomes![index];
+                    if (outcome.Error is { } error)
+                    {
+                        failures.Add($"{needAdministrator[index].Name} — {error.Message}");
+                        continue;
+                    }
+                    movedAny = true;
+                    if (outcome.Recycled is { } recycled)
+                        deletedEntries.Push(recycled);
                 }
             }
 
@@ -1559,15 +1595,47 @@ internal sealed class ExplorerForm : Form
 
     // False when the user cancelled. Only an item in the Recycle Bin can come back with Ctrl+Z.
     // Deleting a large folder takes a while too, so it runs on its own thread like a copy.
-    private async Task<bool> TryDeleteAsync(string path, bool permanent)
+    // An item only an administrator may delete is deleted again after Windows' UAC prompt, unless asAdministrator
+    // is false: then ElevationRequiredException is thrown, so the caller can ask once for several items.
+    private async Task<bool> TryDeleteAsync(string path, bool permanent, bool asAdministrator = true)
     {
         nint owner = Handle;
-        if (permanent)
-            return await ShellFileOperation.RunAsync(owner, () => RecycledEntry.DeletePermanently(path, owner));
-        if (await ShellFileOperation.RunAsync(owner, () => RecycledEntry.Recycle(path, owner)) is not { } recycled)
-            return false;
-        deletedEntries.Push(recycled);
-        return true;
+        try
+        {
+            if (permanent)
+                return await ShellFileOperation.RunAsync(owner, () => RecycledEntry.DeletePermanently(path, owner));
+            if (await ShellFileOperation.RunAsync(owner, () => RecycledEntry.Recycle(path, owner)) is not { } recycled)
+                return false;
+            deletedEntries.Push(recycled);
+            return true;
+        }
+        catch (ElevationRequiredException) when (asAdministrator)
+        {
+            if (await DeleteAsAdministratorAsync([path], permanent) is not [var outcome])
+                return false;
+            if (outcome.Error is { } error)
+                throw error;
+            if (outcome.Recycled is { } recycledAsAdministrator)
+                deletedEntries.Push(recycledAsAdministrator);
+            return true;
+        }
+    }
+
+    // Asks, as Windows Explorer does, before Windows' UAC prompt; null when either is declined.
+    private async Task<RecycledEntry.Outcome[]?> DeleteAsAdministratorAsync(string[] paths, bool permanent)
+    {
+        string what = paths.Length == 1 ? $"‘{Path.GetFileName(paths[0])}’" : $"항목 {paths.Length:N0}개";
+        string action = permanent ? "삭제하려면" : "휴지통으로 이동하려면";
+        string listed = string.Join(Environment.NewLine, paths.Take(5)) +
+            (paths.Length > 5 ? $"{Environment.NewLine}외 {paths.Length - 5:N0}개" : "");
+        string text = $"{what}을(를) {action} 관리자 권한이 필요합니다.{Environment.NewLine}" +
+            $"관리자 권한으로 계속하시겠습니까?{Environment.NewLine}{Environment.NewLine}{listed}";
+        if (MessageForm.Show(this, text, permanent ? "완전 삭제" : "삭제", MessageBoxIcon.Warning,
+                ("계속", DialogResult.OK), ("취소", DialogResult.Cancel)) != DialogResult.OK)
+            return null;
+
+        nint owner = Handle;
+        return await ShellFileOperation.RunAsync(owner, () => RecycledEntry.DeleteAsAdministrator(paths, owner, permanent));
     }
 
     private static string DeleteFailedCaption(bool permanent) =>
