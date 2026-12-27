@@ -81,7 +81,7 @@ internal sealed partial class ExplorerTab : TabPage
     };
     private readonly Label emptyFolder = new()
     {
-        Text = "This folder is empty.",
+        Text = EmptyFolderText,
         AutoSize = true,
         Visible = false
     };
@@ -1707,6 +1707,7 @@ internal sealed partial class ExplorerTab : TabPage
 
         int folderCount = folderRows.Count(row => row.Tag is DirectoryInfo);
         Status = $"파일 {folderRows.Count - folderCount:N0}개  |  폴더 {folderCount:N0}개";
+        emptyFolder.Text = EmptyFolderText;
         emptyFolder.Visible = folderRows.Count == 0;
         PositionEmptyFolderMessage();
         FolderChanged?.Invoke(this, EventArgs.Empty);
@@ -2501,6 +2502,7 @@ internal sealed partial class ExplorerTab : TabPage
             // Each listing looks again, so a working tree made or removed since shows.
             foreach (DirectoryInfo folder in folders)
                 GitFolders.Check(folder.FullName);
+            emptyFolder.Text = EmptyFolderText;
             emptyFolder.Visible = folderRows.Count == 0;
             PositionEmptyFolderMessage();
         }

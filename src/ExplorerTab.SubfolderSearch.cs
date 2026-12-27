@@ -14,6 +14,8 @@ internal sealed partial class ExplorerTab
         Func<FileSystemInfo, bool>? Kind);
 
     internal const string SearchResultsTitle = "Search Results";
+    private const string EmptyFolderText = "This folder is empty.";
+    private const string NoResultsText = "No items match your search.";
     // Not a path, so everything that works on the selected node's folder leaves the results alone.
     private static readonly object SearchResultsTag = new();
     private TreeNode? searchResultsNode;
@@ -122,6 +124,13 @@ internal sealed partial class ExplorerTab
                 await Task.Delay(1, token);
             }
             Status = $"{query.Root} 및 하위 폴더에서 {folderRows.Count:N0}개 찾음 · 폴더 {foldersRead:N0}개 확인";
+            // Nothing found is said in the list, as for an empty folder.
+            if (folderRows.Count == 0)
+            {
+                emptyFolder.Text = NoResultsText;
+                emptyFolder.Show();
+                PositionEmptyFolderMessage();
+            }
         }
         catch (OperationCanceledException)
         {
