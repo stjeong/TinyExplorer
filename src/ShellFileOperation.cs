@@ -2,7 +2,9 @@ using System.Runtime.InteropServices;
 
 namespace TinyExplorer;
 
-internal static class ShellFileOperation
+// Public, with its IShellItem and IFileOperationProgressSink: COM finds a .NET object's interface for another process
+// (the shell's file operation run as an administrator) only when that interface is public.
+public static class ShellFileOperation
 {
     private static readonly Guid FileOperationClass = new("3AD05575-8857-4850-9277-11B85BDB8E09");
 
@@ -187,7 +189,7 @@ internal static class ShellFileOperation
     private static extern void SHCreateItemFromParsingName(string path, nint bindContext, in Guid iid, out IShellItem item);
 
     [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IShellItem
+    public interface IShellItem
     {
         // Unused members preserve the Windows COM vtable slots.
         void BindToHandler();
@@ -222,7 +224,7 @@ internal static class ShellFileOperation
     }
 
     [ComVisible(true), Guid("04B0F1A7-9490-44BC-96E1-4296A31252E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IFileOperationProgressSink
+    public interface IFileOperationProgressSink
     {
         void StartOperations();
         void FinishOperations(int result);
