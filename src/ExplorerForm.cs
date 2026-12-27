@@ -2060,6 +2060,13 @@ internal sealed class ExplorerForm : Form
     private void OpenAddress()
     {
         string input = address.Text.Trim();
+        if (Uri.TryCreate(input, UriKind.Absolute, out Uri? web) &&
+            (web.Scheme == Uri.UriSchemeHttp || web.Scheme == Uri.UriSchemeHttps))
+        {
+            OpenInBrowser(web);
+            return;
+        }
+
         string? path = ParseAddress(input);
         if (path is null)
         {
@@ -2072,6 +2079,22 @@ internal sealed class ExplorerForm : Form
         {
             ShowFolderOpenError(input, "폴더 경로");
             address.Text = input;
+        }
+    }
+
+    // An http or https address typed in the address box opens in the default web browser; the box then shows the
+    // current folder again.
+    private void OpenInBrowser(Uri web)
+    {
+        try
+        {
+            using var browser = Process.Start(new ProcessStartInfo(web.AbsoluteUri) { UseShellExecute = true });
+            UpdateHeader();
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, $"웹 브라우저를 열 수 없습니다.\n{web.AbsoluteUri}\n{ex.Message}", "웹 주소",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
