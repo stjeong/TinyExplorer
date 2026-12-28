@@ -1115,12 +1115,12 @@ internal sealed partial class ExplorerTab : TabPage
         entryImages = images;
     }
 
-    // Programs carry their own icon in their resources, so each .exe gets its own icon; other files share the
-    // icon of their file type.
+    // Programs carry their own icon in their resources, and a shortcut shows its target's icon with the shortcut
+    // arrow, so each of these gets its own icon; other files share the icon of their file type.
     private const string OwnIconKeyPrefix = "path:";
 
     private static string IconKey(FileInfo file) =>
-        file.Extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+        file.Extension.ToLowerInvariant() is ".exe" or ".lnk"
             ? OwnIconKeyPrefix + file.FullName
             : "file" + file.Extension;
 
@@ -1137,17 +1137,19 @@ internal sealed partial class ExplorerTab : TabPage
     }
 
     // A program's own icon means opening the program, which can take a while the first time (an antivirus
-    // scanning it, a cold disk), so the list shows the generic program icon and the own icon follows.
+    // scanning it, a cold disk, a shortcut's target on a network share), so the list shows the generic icon of the
+    // file's type and the own icon follows.
     private Bitmap? LoadListIcon(string key, int size)
     {
         if (!key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal))
             return LoadKeyIcon(key, size);
 
         // Read once per tab; a list made later (another DPI, the previews' list) draws from the same index.
+        string typeName = "file" + Path.GetExtension(key);
         if (ownIconIndexes.TryGetValue(key, out int known))
-            return ShellIcons.LoadIndex(known, size) ?? ShellIcons.LoadFileType("file.exe", size);
+            return ShellIcons.LoadIndex(known, size) ?? ShellIcons.LoadFileType(typeName, size);
         QueueOwnIcon(key);
-        return ShellIcons.LoadFileType("file.exe", size);
+        return ShellIcons.LoadFileType(typeName, size);
     }
 
     // Repaints just the icons of the rows drawn with the key, without erasing, so the rest of the list does not

@@ -11,6 +11,8 @@ internal static class ShellIcons
     private const uint Folder = 3; // SIID_FOLDER
     private const uint StockSystemIndex = 0x4000; // SHGSI_SYSICONINDEX
     private const uint SystemIndex = 0x4000; // SHGFI_SYSICONINDEX
+    private const uint IconHandle = 0x100; // SHGFI_ICON
+    private const uint OverlayIndex = 0x40; // SHGFI_OVERLAYINDEX
     private const uint UseFileAttributes = 0x10; // SHGFI_USEFILEATTRIBUTES
     private const uint NormalFile = 0x80; // FILE_ATTRIBUTE_NORMAL
     private const int TransparentDraw = 0x1; // ILD_TRANSPARENT
@@ -32,11 +34,21 @@ internal static class ShellIcons
     }
 
     // The slow part of LoadFile, which opens the file, and safe off the UI thread: the file's place in the
-    // system image list, or -1. LoadIndex then draws it, on the UI thread that uses the image list.
-    internal static int FindFileIconIndex(string path) =>
-        SHGetFileInfo(path, 0, out FileIconInfo info, (uint)Marshal.SizeOf<FileIconInfo>(), SystemIndex) != 0 ? info.IconIndex : -1;
+    // system image list, or -1, with in its top 8 bits the overlay Windows Explorer draws on it (the shortcut
+    // arrow on a .lnk). LoadIndex then draws both, on the UI thread that uses the image list.
+    internal static int FindFileIconIndex(string path)
+    {
+        // The overlay index comes only along with an icon handle, which is not needed.
+        if (SHGetFileInfo(path, 0, out FileIconInfo info, (uint)Marshal.SizeOf<FileIconInfo>(),
+                SystemIndex | IconHandle | OverlayIndex) == 0)
+            return -1;
+        if (info.Icon != 0)
+            DestroyIcon(info.Icon);
+        return info.IconIndex;
+    }
 
-    internal static Bitmap? LoadIndex(int index, int size) => index >= 0 ? LoadImage(index, size) : null;
+    internal static Bitmap? LoadIndex(int index, int size) =>
+        index == -1 ? null : LoadImage(index & 0xFFFFFF, size, (int)((uint)index >> 24));
 
     internal static Bitmap? LoadFileType(string fileName, int size)
     {
@@ -46,7 +58,7 @@ internal static class ShellIcons
         return result != 0 ? LoadImage(info.IconIndex, size) : null;
     }
 
-    private static Bitmap? LoadImage(int index, int size)
+    private static Bitmap? LoadImage(int index, int size, int overlay = 0)
     {
         if (FindImageList(size) is not { } list)
             return null;
@@ -54,7 +66,8 @@ internal static class ShellIcons
         nint handle = 0;
         try
         {
-            if (list.GetIcon(index, TransparentDraw, ref handle) < 0 || handle == 0)
+            // INDEXTOOVERLAYMASK: the shell registers its overlays with every system image list.
+            if (list.GetIcon(index, TransparentDraw | (overlay << 8), ref handle) < 0 || handle == 0)
                 return null;
 
             using Icon icon = Icon.FromHandle(handle);
