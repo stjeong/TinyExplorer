@@ -14,13 +14,16 @@ internal sealed class DriveOverview : Panel
     private string? selectedPath;
     private int dpi = 96;
 
-    /// <summary>Raised with the drive's root path when one of its rows is double-clicked.</summary>
+    /// <summary>Raised with the drive's root path when one of its rows is double-clicked, or Enter is pressed on it.</summary>
     internal event Action<string>? DriveActivated;
 
     internal DriveOverview()
     {
         Dock = DockStyle.Fill;
         AutoScroll = true;
+        // Focusable like a list, so the arrow keys move the selection between the drives and Enter opens one.
+        SetStyle(ControlStyles.Selectable, true);
+        TabStop = true;
         ApplyTheme();
         AccessibleName = "드라이브 사용량";
         rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -100,7 +103,11 @@ internal sealed class DriveOverview : Panel
             }
 
             var row = new DriveRow(usage.Path, parts);
-            row.Selecting += SelectRow;
+            row.Selecting += clicked =>
+            {
+                SelectRow(clicked);
+                Focus();
+            };
             row.Activated += () => DriveActivated?.Invoke(row.DrivePath);
             row.Selected = string.Equals(row.DrivePath, selectedPath, StringComparison.OrdinalIgnoreCase);
             driveRows.Add(row);
@@ -115,6 +122,52 @@ internal sealed class DriveOverview : Panel
         selectedPath = selected?.DrivePath;
         foreach (DriveRow row in rows.Controls.OfType<DriveRow>())
             row.Selected = row == selected;
+        if (selected is not null)
+            ScrollControlIntoView(selected);
+    }
+
+    protected override bool IsInputKey(Keys keyData) =>
+        keyData is Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown or Keys.Enter ||
+        base.IsInputKey(keyData);
+
+    // Up and Down move the selection, Home and End go to the first and last drive, and Enter opens the selected
+    // one; with none selected, the first arrow press selects the first (Up: the last) drive.
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        DriveRow[] driveRows = rows.Controls.OfType<DriveRow>().ToArray();
+        if (driveRows.Length == 0 || e.Modifiers != Keys.None)
+            return;
+
+        int current = Array.FindIndex(driveRows, row => row.Selected);
+        int? next = e.KeyCode switch
+        {
+            Keys.Down => current < 0 ? 0 : Math.Min(current + 1, driveRows.Length - 1),
+            Keys.Up => current < 0 ? driveRows.Length - 1 : Math.Max(current - 1, 0),
+            Keys.Home or Keys.PageUp => 0,
+            Keys.End or Keys.PageDown => driveRows.Length - 1,
+            _ => null
+        };
+        if (next is { } index)
+        {
+            SelectRow(driveRows[index]);
+            e.Handled = e.SuppressKeyPress = true;
+        }
+        else if (e.KeyCode == Keys.Enter && current >= 0)
+        {
+            e.Handled = e.SuppressKeyPress = true;
+            DriveActivated?.Invoke(driveRows[current].DrivePath);
+        }
+    }
+
+    // Gives the keyboard to the drives, selecting the first when none is.
+    internal void FocusDrives()
+    {
+        if (!Focus())
+            return;
+        if (!rows.Controls.OfType<DriveRow>().Any(row => row.Selected) &&
+            rows.Controls.OfType<DriveRow>().FirstOrDefault() is { } first)
+            SelectRow(first);
     }
 
     internal void ApplyDpi(int newDpi)

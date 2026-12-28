@@ -310,8 +310,12 @@ internal sealed partial class ExplorerTab : TabPage
             if (DriveNodes.FirstOrDefault(node =>
                 string.Equals(node.Tag as string, path, StringComparison.OrdinalIgnoreCase)) is { } node)
             {
+                bool keyboard = driveOverview.ContainsFocus;
                 tree.SelectedNode = node;
                 node.EnsureVisible();
+                // The drives were in use, and are now hidden: the drive's files take the keyboard.
+                if (keyboard)
+                    FocusFileList();
             }
         };
         split.Panel2.Controls.Add(emptyFolder);
@@ -497,12 +501,12 @@ internal sealed partial class ExplorerTab : TabPage
         };
         tree.PreviewKeyDown += (_, e) =>
         {
-            if (e.KeyData == Keys.Tab && files.CanFocus)
+            if (e.KeyData == Keys.Tab && (files.CanFocus || driveOverview.CanFocus))
                 e.IsInputKey = true;
         };
         tree.KeyDown += (_, e) =>
         {
-            if (e.KeyData == Keys.Tab && files.Focus())
+            if (e.KeyData == Keys.Tab && (files.Focus() || driveOverview.Visible && driveOverview.CanFocus && Focus(driveOverview)))
             {
                 e.SuppressKeyPress = true;
                 return;
@@ -2066,8 +2070,20 @@ internal sealed partial class ExplorerTab : TabPage
         RestoreFileSelection(new FileSelection([path], path));
     }
 
+    // On This PC, the drives get the keyboard instead.
+    private static bool Focus(DriveOverview drives)
+    {
+        drives.FocusDrives();
+        return drives.Focused;
+    }
+
     internal void FocusFileList()
     {
+        if (driveOverview.Visible)
+        {
+            Focus(driveOverview);
+            return;
+        }
         if (!CanSearch || !files.Focus())
             return;
 
