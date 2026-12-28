@@ -1496,7 +1496,11 @@ internal sealed class ExplorerForm : Form
                 : entries[0] is DirectoryInfo
                     ? $"‘{entries[0].Name}’ 폴더와 그 안의 모든 항목을"
                     : $"‘{entries[0].Name}’ 파일을";
-            if (!ConfirmDelete(target, permanent))
+            // On a network share, where there is no Recycle Bin, Delete deletes for good after saying so.
+            string note = "";
+            if (!permanent && !RecycledEntry.HasRecycleBin(entries[0].FullName))
+                (permanent, note) = (true, NoRecycleBinNote);
+            if (!ConfirmDelete(target, permanent, note))
                 return;
 
             changingFiles = false;
@@ -1582,6 +1586,8 @@ internal sealed class ExplorerForm : Form
             changingFiles = false;
         }
     }
+
+    private const string NoRecycleBinNote = "\n\n네트워크 위치에는 휴지통이 없습니다.";
 
     // target: what is deleted, with its object particle. A permanent delete cannot be undone, so Enter alone
     // does not confirm it.
@@ -2037,7 +2043,10 @@ internal sealed class ExplorerForm : Form
         }
 
         string name = Path.GetFileName(path);
-        if (!ConfirmDelete($"‘{name}’ 폴더와 그 안의 모든 항목을", permanent, $"\n{path}"))
+        string note = "";
+        if (!permanent && !RecycledEntry.HasRecycleBin(path))
+            (permanent, note) = (true, NoRecycleBinNote);
+        if (!ConfirmDelete($"‘{name}’ 폴더와 그 안의 모든 항목을", permanent, $"\n{path}{note}"))
             return;
 
         try

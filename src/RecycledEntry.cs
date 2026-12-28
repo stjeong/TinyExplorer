@@ -41,6 +41,23 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
     internal static Outcome[]? DeleteAsAdministrator(string[] paths, nint owner, bool permanent) =>
         DeleteAll(paths, owner, permanent, elevated: true);
 
+    // A network share has no Recycle Bin, so what is deleted from it is gone for good, as in Windows Explorer.
+    internal static bool HasRecycleBin(string path)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path);
+            if (full.StartsWith(@"\\", StringComparison.Ordinal) &&
+                !full.StartsWith(@"\\?\", StringComparison.Ordinal) && !full.StartsWith(@"\\.\", StringComparison.Ordinal))
+                return false;
+            return Path.GetPathRoot(full) is not { Length: > 0 } root || new DriveInfo(root).DriveType != DriveType.Network;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            return true;
+        }
+    }
+
     internal readonly record struct Outcome(RecycledEntry? Recycled, Exception? Error);
 
     private static RecycledEntry? Unwrap(Outcome outcome) =>
@@ -90,7 +107,7 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
             // One item with an error (EarlyFailure) stops the rest; each sink then tells what became of its item.
             catch (COMException ex) when (paths.Length == 1)
             {
-                return [new Outcome(null, Describe(ex.HResult, ex, elevated))];
+                return [new Outcome(null, results[0].NotRecyclable ? new NotRecyclableException() : Describe(ex.HResult, ex, elevated))];
             }
             catch (COMException)
             {
@@ -108,7 +125,8 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
                 DeleteResult result = results[index];
                 if (result.DeleteError is ShellUserCancelled or UserCancelled)
                     return null;
-                outcomes[index] = result.RecycledItem is { } recycled ? new Outcome(new RecycledEntry(paths[index], recycled), null)
+                outcomes[index] = result.NotRecyclable ? new Outcome(null, new NotRecyclableException())
+                    : result.RecycledItem is { } recycled ? new Outcome(new RecycledEntry(paths[index], recycled), null)
                     : result.DeleteError < 0 ? new Outcome(null, Describe(result.DeleteError, null, elevated))
                     : Path.Exists(paths[index]) ? new Outcome(null, new IOException("항목을 삭제하지 못했습니다."))
                     : !permanent ? new Outcome(null, new IOException("Windows 휴지통에서 삭제된 항목을 확인할 수 없습니다."))
@@ -318,11 +336,15 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
         private const uint RecycleIfPossible = 0x80;
         internal IShellItem? RecycledItem { get; private set; }
         internal int DeleteError { get; private set; }
+        internal bool NotRecyclable { get; private set; }
 
         public void PreDeleteItem(uint flags, IShellItem item)
         {
             if (!permanent && (flags & RecycleIfPossible) == 0)
+            {
+                NotRecyclable = true;
                 throw new COMException("이 항목은 휴지통으로 보낼 수 없습니다.", unchecked((int)0x80004005));
+            }
         }
 
         public void PostDeleteItem(uint flags, IShellItem item, int result, IShellItem? created)
@@ -354,3 +376,7 @@ internal sealed class RecycledEntry(string originalPath, IShellItem item)
 // Windows lets only an administrator delete the item.
 internal sealed class ElevationRequiredException(Exception? inner)
     : IOException("관리자 권한이 있어야 삭제할 수 있습니다.", inner);
+
+// The item's drive has no Recycle Bin (a network share), so it can only be deleted for good.
+internal sealed class NotRecyclableException()
+    : IOException("휴지통으로 이동할 수 없는 위치입니다. Shift+Delete로 완전히 삭제하세요.");
