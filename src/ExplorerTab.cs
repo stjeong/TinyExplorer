@@ -367,8 +367,8 @@ internal sealed partial class ExplorerTab : TabPage
         };
         gitSync.Click += (_, _) =>
         {
-            if (folderMenu.Tag is string path)
-                _ = SyncRepositoryAsync(path);
+            if (gitSync.Tag is string[] { Length: > 0 } repositories)
+                _ = SyncRepositoriesAsync(repositories);
         };
         gitCommit.Click += (_, _) =>
         {
@@ -751,9 +751,24 @@ internal sealed partial class ExplorerTab : TabPage
         }
         appSeparator.Available = path is not null && borrowedItems.Count > 0;
         openWith.Available = file is not null;
-        // Offered on a folder, in the tree or in the list, that is a git working tree's root.
-        gitMenu.Available = path is not null && GitSync.IsRepositoryRoot(path);
-        gitMenu.Enabled = path is null || !busyRepositories.Contains(Path.TrimEndingDirectorySeparator(path));
+        // Offered on a folder, in the tree or in the list, that is a git working tree's root. In the list, sync takes
+        // every selected folder that is one when the clicked row is among the selected; commit only the clicked one.
+        string[] toSync = (fromList && path is not null &&
+                GetSelectedListEntries().OfType<DirectoryInfo>().Select(folder => folder.FullName).ToArray() is { Length: > 1 } folders &&
+                folders.Contains(path, StringComparer.OrdinalIgnoreCase)
+                ? folders : path is not null ? [path] : [])
+            .Where(GitSync.IsRepositoryRoot)
+            .Select(Path.TrimEndingDirectorySeparator)
+            .Where(repository => !busyRepositories.Contains(repository))
+            .ToArray();
+        bool clickedRepository = path is not null && GitSync.IsRepositoryRoot(path);
+        gitSync.Tag = toSync;
+        gitSync.Text = toSync.Length > 1 ? $"sync ({toSync.Length:N0}개)" : "sync";
+        gitSync.Enabled = toSync.Length > 0;
+        gitCommit.Available = clickedRepository;
+        gitCommit.Enabled = clickedRepository && !busyRepositories.Contains(Path.TrimEndingDirectorySeparator(path!));
+        gitMenu.Available = clickedRepository || toSync.Length > 0;
+        gitMenu.Enabled = true;
         // Offered on a tree folder while Syncthing runs: Share for a folder that neither it nor a folder above it is
         // shared, Properties for a shared folder itself.
         bool syncthingFolder = !fromList && path is not null && SyncthingShare.IsRunning;
@@ -950,6 +965,50 @@ internal sealed partial class ExplorerTab : TabPage
             using var process = Process.Start(fallback);
         }
     }
+
+    // Several repositories are synced together; the status bar counts them as they finish, then tells the
+    // outcome, and a window lists the ones that failed with why.
+    private async Task SyncRepositoriesAsync(string[] repositories)
+    {
+        if (repositories.Length == 1)
+        {
+            await SyncRepositoryAsync(repositories[0]);
+            return;
+        }
+
+        repositories = repositories.Where(busyRepositories.Add).ToArray();
+        if (repositories.Length == 0)
+            return;
+
+        int finished = 0;
+        ShowNotice($"git sync 중… 0/{repositories.Length:N0}");
+        var failures = new List<string>();
+        try
+        {
+            await Task.WhenAll(repositories.Select(async repository =>
+            {
+                var (succeeded, message) = await GitSync.RunAsync(repository);
+                if (!succeeded)
+                    failures.Add($"{RepositoryName(repository)}: {message}");
+                ShowNotice($"git sync 중… {++finished:N0}/{repositories.Length:N0}");
+            }));
+        }
+        finally
+        {
+            foreach (string repository in repositories)
+                busyRepositories.Remove(repository);
+        }
+
+        int succeededCount = repositories.Length - failures.Count;
+        ShowNotice(failures.Count == 0 ? $"git sync 완료: 저장소 {repositories.Length:N0}개"
+            : $"git sync: 저장소 {repositories.Length:N0}개 중 {succeededCount:N0}개 완료, {failures.Count:N0}개 실패");
+        if (failures.Count > 0 && !IsDisposed)
+            MessageBox.Show(FindForm(), string.Join(Environment.NewLine, failures.Order(StringComparer.CurrentCultureIgnoreCase)),
+                "git sync 실패", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    private static string RepositoryName(string repository) =>
+        Path.GetFileName(repository) is { Length: > 0 } name ? name : repository;
 
     // Pulls and pushes off the UI thread; the outcome stays in the status bar.
     private async Task SyncRepositoryAsync(string path)
