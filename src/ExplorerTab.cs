@@ -751,8 +751,8 @@ internal sealed partial class ExplorerTab : TabPage
         }
         appSeparator.Available = path is not null && borrowedItems.Count > 0;
         openWith.Available = file is not null;
-        // Offered on a tree folder that is a git working tree's root.
-        gitMenu.Available = !fromList && path is not null && GitSync.IsRepositoryRoot(path);
+        // Offered on a folder, in the tree or in the list, that is a git working tree's root.
+        gitMenu.Available = path is not null && GitSync.IsRepositoryRoot(path);
         gitMenu.Enabled = path is null || !busyRepositories.Contains(Path.TrimEndingDirectorySeparator(path));
         // Offered on a tree folder while Syncthing runs: Share for a folder that neither it nor a folder above it is
         // shared, Properties for a shared folder itself.
