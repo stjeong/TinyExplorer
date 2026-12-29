@@ -4,7 +4,9 @@ internal enum EntryColumn
 {
     Name,
     Size,
-    Modified
+    Modified,
+    Type,
+    Created
 }
 
 internal readonly record struct FolderSort(EntryColumn Column, bool Descending)
@@ -12,7 +14,7 @@ internal readonly record struct FolderSort(EntryColumn Column, bool Descending)
     internal static FolderSort Default => new(EntryColumn.Name, false);
 
     internal FolderSort SelectColumn(EntryColumn selected) =>
-        new(selected, selected == Column ? !Descending : selected == EntryColumn.Modified);
+        new(selected, selected == Column ? !Descending : selected is EntryColumn.Modified or EntryColumn.Created);
 
     internal int Compare(FileSystemInfo left, FileSystemInfo right)
     {
@@ -27,6 +29,8 @@ internal readonly record struct FolderSort(EntryColumn Column, bool Descending)
             EntryColumn.Size when left is FileInfo leftFile && right is FileInfo rightFile =>
                 leftFile.Length.CompareTo(rightFile.Length),
             EntryColumn.Modified => left.LastWriteTimeUtc.CompareTo(right.LastWriteTimeUtc),
+            EntryColumn.Type => StringComparer.CurrentCultureIgnoreCase.Compare(ShellIcons.TypeName(left), ShellIcons.TypeName(right)),
+            EntryColumn.Created => left.CreationTimeUtc.CompareTo(right.CreationTimeUtc),
             _ => 0
         };
         return byColumn == 0 ? byName : Descending ? -Math.Sign(byColumn) : byColumn;

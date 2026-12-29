@@ -126,6 +126,7 @@ internal sealed partial class ExplorerTab : TabPage
         EntryRenamed = null;
         FolderSortChanged = null;
         ColumnOrderChanged = null;
+        HiddenColumnsChanged = null;
     }
 
     internal string? CurrentPath => tree.SelectedNode?.Tag as string;
@@ -284,14 +285,12 @@ internal sealed partial class ExplorerTab : TabPage
         mediaTimer.Tick += (_, _) => _ = ShowMediaInfoAsync();
         contentTimer.Tick += (_, _) => _ = SearchContentsAsync();
         enumeration.AttributesToSkip = hideHiddenItems ? FileAttributes.Hidden : 0;
-        files.Columns.Add("이름");
-        files.Columns.Add("크기", 100, HorizontalAlignment.Right);
-        files.Columns.Add("수정한 날짜");
+        InitializeColumns();
         files.ListViewItemSorter = entrySorter;
         // ColumnReordered comes before the header applies the new order, so read it afterwards.
         files.ColumnReordered += (_, _) => files.BeginInvoke(() =>
         {
-            // The order saved is that of the three usual columns, not with the search results' "위치".
+            // The order saved is that of the usual columns, not with the search results' "위치".
             if (!files.IsDisposed && locationColumn is null)
                 ColumnOrderChanged?.Invoke(ColumnOrder);
         });
@@ -1134,9 +1133,7 @@ internal sealed partial class ExplorerTab : TabPage
         PositionEmptyFolderMessage();
         driveOverview.ApplyDpi(dpi);
         MenuLayout.ApplyDpi(folderMenu, explorerFont, dpi);
-        files.Columns[0].Width = ColumnWidth(300);
-        files.Columns[1].Width = ColumnWidth(100);
-        files.Columns[2].Width = ColumnWidth(185);
+        ApplyColumnWidths();
         if (locationColumn is not null)
             locationColumn.Width = ColumnWidth(320);
         ListViewSortHeader.Set(files, files.ListViewItemSorter is null ? null : entrySorter.Sort);
@@ -1159,6 +1156,7 @@ internal sealed partial class ExplorerTab : TabPage
         if (disposing)
         {
             folderMenu.Dispose();
+            columnMenu.Dispose();
             entryImages?.Dispose();
             thumbnailImages?.Dispose();
         }
@@ -1387,6 +1385,9 @@ internal sealed partial class ExplorerTab : TabPage
     internal void ApplyColumnOrder(int[] order)
     {
         int count = files.Columns.Count;
+        // An order saved before the list had its later columns puts them after the others.
+        if (order.Length < count && order.All(position => position < order.Length))
+            order = [.. order, .. Enumerable.Range(order.Length, count - order.Length)];
         if (order.Length != count || order.OrderBy(position => position).Where((position, index) => position != index).Any())
             return;
 
@@ -1649,18 +1650,18 @@ internal sealed partial class ExplorerTab : TabPage
         return string.Equals(CurrentPath?.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
     }
 
-    // Size and date are secondary details, drawn in grey as in Windows Explorer.
+    // Size, dates and type are secondary details, drawn in grey as in Windows Explorer. One cell per EntryColumn.
     private static ListViewItem CreateRow(FileSystemInfo entry, FileInfo? file)
     {
         var row = new ListViewItem(
-            [entry.Name, file is null ? "" : FormatFileSize(file.Length), entry.LastWriteTime.ToString("g")],
+            [entry.Name, file is null ? "" : FormatFileSize(file.Length), entry.LastWriteTime.ToString("g"),
+                ShellIcons.TypeName(entry), entry.CreationTime.ToString("g")],
             TypeKey(entry))
         {
             Tag = entry,
             UseItemStyleForSubItems = false
         };
-        Color secondary = ExplorerColors.SecondaryText;
-        row.SubItems[1].ForeColor = row.SubItems[2].ForeColor = secondary;
+        SetSecondaryColors(row);
         if (IsEncrypted(entry))
             row.ForeColor = ExplorerColors.EncryptedText;
         return row;
@@ -2341,11 +2342,17 @@ internal sealed partial class ExplorerTab : TabPage
         }
     }
 
+    private static void SetSecondaryColors(ListViewItem row)
+    {
+        for (int column = (int)EntryColumn.Size; column <= (int)EntryColumn.Created; column++)
+            row.SubItems[column].ForeColor = ExplorerColors.SecondaryText;
+    }
+
     private static void SetRowColors(ListViewItem row)
     {
         if (row.Tag is not FileSystemInfo entry)
             return;
-        row.SubItems[1].ForeColor = row.SubItems[2].ForeColor = ExplorerColors.SecondaryText;
+        SetSecondaryColors(row);
         // Color.Empty goes back to the list's own text colour.
         row.ForeColor = IsEncrypted(entry) ? ExplorerColors.EncryptedText : Color.Empty;
     }
@@ -2800,12 +2807,15 @@ internal sealed partial class ExplorerTab : TabPage
         FileInfo? file = entry as FileInfo;
         row.Tag = entry;
         if (previous.Name == entry.Name && previous.LastWriteTimeUtc == entry.LastWriteTimeUtc &&
+            previous.CreationTimeUtc == entry.CreationTimeUtc &&
             previous.Attributes == entry.Attributes && (file is null || ((FileInfo)previous).Length == file.Length))
             return false;
 
         row.Text = entry.Name;
         row.SubItems[1].Text = file is null ? "" : FormatFileSize(file.Length);
         row.SubItems[2].Text = entry.LastWriteTime.ToString("g");
+        row.SubItems[3].Text = ShellIcons.TypeName(entry);
+        row.SubItems[4].Text = entry.CreationTime.ToString("g");
         // Color.Empty goes back to the list's own text colour.
         row.ForeColor = IsEncrypted(entry) ? ExplorerColors.EncryptedText : Color.Empty;
         if (file is not null && row.ImageKey.StartsWith(ThumbnailKeyPrefix, StringComparison.Ordinal))

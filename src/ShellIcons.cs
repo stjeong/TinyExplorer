@@ -15,6 +15,8 @@ internal static class ShellIcons
     private const uint OverlayIndex = 0x40; // SHGFI_OVERLAYINDEX
     private const uint UseFileAttributes = 0x10; // SHGFI_USEFILEATTRIBUTES
     private const uint NormalFile = 0x80; // FILE_ATTRIBUTE_NORMAL
+    private const uint DirectoryAttribute = 0x10; // FILE_ATTRIBUTE_DIRECTORY
+    private const uint TypeNameFlag = 0x400; // SHGFI_TYPENAME
     private const int TransparentDraw = 0x1; // ILD_TRANSPARENT
     // SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO
     private static readonly int[] ImageLists = [1, 0, 2, 4];
@@ -57,6 +59,24 @@ internal static class ShellIcons
             (uint)Marshal.SizeOf<FileIconInfo>(), SystemIndex | UseFileAttributes);
         return result != 0 ? LoadImage(info.IconIndex, size) : null;
     }
+
+    // The type Windows Explorer's "Type" column shows ("파일 폴더", "텍스트 문서"), from the registered type of
+    // the extension without opening the file; looked up once per extension.
+    internal static string TypeName(FileSystemInfo entry)
+    {
+        string key = entry is DirectoryInfo ? "\\" : Path.GetExtension(entry.Name).ToLowerInvariant();
+        return typeNames.GetOrAdd(key, static key =>
+        {
+            bool folder = key == "\\";
+            if (SHGetFileInfo(folder ? "folder" : "file" + key, folder ? DirectoryAttribute : NormalFile, out FileIconInfo info,
+                    (uint)Marshal.SizeOf<FileIconInfo>(), TypeNameFlag | UseFileAttributes) != 0 &&
+                !string.IsNullOrEmpty(info.TypeName))
+                return info.TypeName;
+            return folder ? "파일 폴더" : key.Length > 1 ? $"{key[1..].ToUpperInvariant()} 파일" : "파일";
+        });
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> typeNames = new(StringComparer.Ordinal);
 
     private static Bitmap? LoadImage(int index, int size, int overlay = 0)
     {

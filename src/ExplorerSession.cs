@@ -7,7 +7,8 @@ internal sealed record ExplorerSession(
     Dictionary<string, FolderSort>? FolderSorts = null, DateOnly? LastFolderSortCleanup = null,
     WindowPosition? WindowPosition = null, string[]? Favorites = null, ExplorerSession[]? Windows = null,
     int[]? ColumnOrder = null, int? MainWindow = null, bool DarkTheme = false, // MainWindow: for a detached window, its main window's place in Windows
-    ThemeChoice? Theme = null) // DarkTheme: the theme in use; Theme: the one chosen, missing in sessions saved before it
+    ThemeChoice? Theme = null, // DarkTheme: the theme in use; Theme: the one chosen, missing in sessions saved before it
+    EntryColumn[]? HiddenColumns = null) // the file list's columns hidden from its header's menu; missing: the defaults
 {
     internal static string StoragePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
