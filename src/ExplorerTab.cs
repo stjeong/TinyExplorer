@@ -1210,11 +1210,12 @@ internal sealed partial class ExplorerTab : TabPage
     }
 
     // Programs carry their own icon in their resources, and a shortcut shows its target's icon with the shortcut
-    // arrow, so each of these gets its own icon; other files share the icon of their file type.
+    // arrow, as does a file's symbolic link, so each of these gets its own icon; other files share the icon of
+    // their file type.
     private const string OwnIconKeyPrefix = "path:";
 
     private static string IconKey(FileInfo file) =>
-        file.Extension.ToLowerInvariant() is ".exe" or ".lnk"
+        file.Extension.ToLowerInvariant() is ".exe" or ".lnk" || ShellIcons.IsSymbolicLink(file)
             ? OwnIconKeyPrefix + file.FullName
             : "file" + file.Extension;
 
