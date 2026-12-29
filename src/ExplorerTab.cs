@@ -15,7 +15,7 @@ internal sealed partial class ExplorerTab : TabPage
 {
     private const string FolderImageKey = "folder";
     // Folder icons with badges: "folder:git" for a git working tree, "folder:shared" for a folder Syncthing shares,
-    // "folder:git:shared" for both.
+    // "folder:git:shared" for both; a list row's folder link adds ":link" for the link arrow.
     private const string FolderKeyPrefix = "folder:";
     // Stands for the drive overview where a folder has its path, also in the saved session; ThisPcTitle is shown.
     private const string ThisPc = "This PC";
@@ -808,10 +808,11 @@ internal sealed partial class ExplorerTab : TabPage
         string? itemPath = file?.FullName ?? path;
         properties.Tag = copyAsPath.Tag = itemPath;
         properties.Available = copyAsPath.Available = itemPath is not null;
-        // In the search results, each entry's menu leads to the folder it is in; elsewhere a file's symbolic link
-        // leads to the folder of the file it points to, as a shortcut's does in Windows Explorer.
+        // In the search results, each entry's menu leads to the folder it is in; elsewhere a symbolic link, of a
+        // file or a folder, leads to the folder of what it points to, as a shortcut's does in Windows Explorer.
+        FileSystemInfo? clickedEntry = !fromList ? null : file is not null ? file : path is null ? null : new DirectoryInfo(path);
         string? located = fromList && IsSearchResults ? file?.FullName ?? path
-            : fromList && file is not null && ShellIcons.IsSymbolicLink(file) ? LinkTargetPath(file) : null;
+            : clickedEntry is not null && ShellIcons.IsSymbolicLink(clickedEntry) ? LinkTargetPath(clickedEntry) : null;
         openFileLocation.Tag = located;
         openFileLocation.Available = located is not null;
         if (fromList && IsSearchResults)
@@ -826,7 +827,7 @@ internal sealed partial class ExplorerTab : TabPage
     }
 
     // Where a link ends, after any links it points to; null when that cannot be read.
-    private static string? LinkTargetPath(FileInfo link)
+    private static string? LinkTargetPath(FileSystemInfo link)
     {
         try
         {
@@ -1343,16 +1344,12 @@ internal sealed partial class ExplorerTab : TabPage
     private static string ThumbnailKey(FileInfo file) =>
         $"{ThumbnailKeyPrefix}{file.LastWriteTimeUtc.Ticks}|{file.FullName}";
 
-    private static string TypeKey(FileSystemInfo entry) => entry is FileInfo file ? IconKey(file) : FolderKey(entry.FullName);
+    private static string TypeKey(FileSystemInfo entry) =>
+        entry is FileInfo file ? IconKey(file) : FolderKey(entry.FullName, ShellIcons.IsSymbolicLink(entry));
 
-    private static string FolderKey(string path) =>
-        (GitFolders.Contains(path), SyncthingFolders.Contains(path)) switch
-        {
-            (true, true) => "folder:git:shared",
-            (true, false) => "folder:git",
-            (false, true) => "folder:shared",
-            _ => FolderImageKey
-        };
+    private static string FolderKey(string path, bool link = false) =>
+        FolderImageKey + (GitFolders.Contains(path) ? ":git" : "") + (SyncthingFolders.Contains(path) ? ":shared" : "")
+            + (link ? ":link" : "");
 
     private static void SetNodeIcon(TreeNode node, string path)
     {
@@ -1373,9 +1370,9 @@ internal sealed partial class ExplorerTab : TabPage
         var changed = new List<ListViewItem>();
         foreach (ListViewItem row in folderRows)
         {
-            if (row.Tag is DirectoryInfo folder && row.ImageKey != FolderKey(folder.FullName))
+            if (row.Tag is DirectoryInfo folder && TypeKey(folder) is var key && row.ImageKey != key)
             {
-                row.ImageKey = FolderKey(folder.FullName);
+                row.ImageKey = key;
                 changed.Add(row);
             }
         }
@@ -1387,7 +1384,7 @@ internal sealed partial class ExplorerTab : TabPage
         if (key == FolderImageKey)
             return ShellIcons.LoadFolder(size);
         if (key.StartsWith(FolderKeyPrefix, StringComparison.Ordinal))
-            return FolderIcons.Load(size, key.Contains(":git"), key.EndsWith(":shared", StringComparison.Ordinal));
+            return FolderIcons.Load(size, key.Contains(":git"), key.Contains(":shared"), key.Contains(":link"));
         if (key.StartsWith(ThumbnailKeyPrefix, StringComparison.Ordinal))
             key = "file" + Path.GetExtension(key);
         return key.StartsWith(OwnIconKeyPrefix, StringComparison.Ordinal)
@@ -3057,6 +3054,19 @@ internal sealed partial class ExplorerTab : TabPage
     {
         if (files.SelectedItems.Count != 1 || files.SelectedItems[0].Tag is not FileSystemInfo entry)
             return;
+
+        // A symbolic link leads to what it points to: a folder's opens that folder where it is, a file's opens the
+        // folder holding the file with the file selected, as "Open file location" does.
+        if (ShellIcons.IsSymbolicLink(entry))
+        {
+            if (LinkTargetPath(entry) is not { } target)
+                ShowNotice($"링크가 가리키는 곳을 읽을 수 없습니다: {entry.Name}");
+            else if (entry is DirectoryInfo)
+                ShowFolder(target);
+            else
+                OpenEntryLocation(target);
+            return;
+        }
 
         if (entry is DirectoryInfo found && IsSearchResults)
         {

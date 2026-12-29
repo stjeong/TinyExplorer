@@ -22,11 +22,21 @@ internal static class ShellIcons
     private static readonly int[] ImageLists = [1, 0, 2, 4];
     private static Guid imageListId = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
 
-    internal static Bitmap? LoadFolder(int size)
+    // With link, the shell's link arrow is drawn over it, as on a folder's symbolic link or junction.
+    internal static Bitmap? LoadFolder(int size, bool link = false)
     {
         var info = new StockIconInfo { Size = (uint)Marshal.SizeOf<StockIconInfo>() };
-        return SHGetStockIconInfo(Folder, StockSystemIndex, ref info) >= 0 ? LoadImage(info.SystemImageIndex, size) : null;
+        return SHGetStockIconInfo(Folder, StockSystemIndex, ref info) >= 0
+            ? LoadImage(info.SystemImageIndex, size, link ? LinkOverlay : 0)
+            : null;
     }
+
+    // The overlay number of the link arrow (IDO_SHGIOI_LINK), 0 (none) when the shell has none.
+    private static int LinkOverlay => linkOverlay ??= Math.Max(SHGetIconOverlayIndex(null, 0x0FFFFFFE), 0);
+    private static int? linkOverlay;
+
+    [DllImport("shell32.dll", EntryPoint = "SHGetIconOverlayIndexW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHGetIconOverlayIndex(string? iconPath, int iconIndex);
 
     // The icon of an existing file, such as a shortcut showing its program's icon.
     internal static Bitmap? LoadFile(string path, int size)

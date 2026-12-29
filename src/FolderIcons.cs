@@ -3,12 +3,12 @@ using System.Drawing.Drawing2D;
 namespace TinyExplorer;
 
 // The folder icon with badges: a git working tree's in the lower left corner, a folder Syncthing shares in the
-// lower right.
+// lower right; a folder's link has the shell's link arrow in the lower left, and its git badge goes above it.
 internal static class FolderIcons
 {
-    internal static Bitmap? Load(int size, bool gitRoot, bool shared)
+    internal static Bitmap? Load(int size, bool gitRoot, bool shared, bool link = false)
     {
-        if (ShellIcons.LoadFolder(size) is not { } icon)
+        if (ShellIcons.LoadFolder(size, link) is not { } icon)
             return null;
         if (!gitRoot && !shared)
             return icon;
@@ -19,7 +19,7 @@ internal static class FolderIcons
         // Two badges share the width, so they are smaller together.
         float badge = size * (gitRoot && shared ? 0.56f : 0.62f);
         if (gitRoot)
-            DrawBadge(graphics, 0, size - badge, badge, DrawGit);
+            DrawBadge(graphics, 0, link ? 0 : size - badge, badge, DrawGit);
         if (shared)
             DrawBadge(graphics, size - badge, size - badge, badge, DrawShare);
         return icon;
