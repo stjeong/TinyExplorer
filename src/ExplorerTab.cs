@@ -757,17 +757,21 @@ internal sealed partial class ExplorerTab : TabPage
         openWith.Available = file is not null;
         // Offered on a folder, in the tree or in the list, that is a git working tree's root. In the list, sync takes
         // every selected folder that is one when the clicked row is among the selected; commit only the clicked one.
+        // A tree folder that is not one offers sync for its child folders that are, if it has any.
+        bool clickedRepository = path is not null && GitSync.IsRepositoryRoot(path);
         string[] toSync = (fromList && path is not null &&
                 GetSelectedListEntries().OfType<DirectoryInfo>().Select(folder => folder.FullName).ToArray() is { Length: > 1 } folders &&
                 folders.Contains(path, StringComparer.OrdinalIgnoreCase)
-                ? folders : path is not null ? [path] : [])
+                ? folders
+                : !fromList && path is not null && !clickedRepository ? ChildFolders(path)
+                : path is not null ? [path] : [])
             .Where(GitSync.IsRepositoryRoot)
             .Select(Path.TrimEndingDirectorySeparator)
             .Where(repository => !busyRepositories.Contains(repository))
             .ToArray();
-        bool clickedRepository = path is not null && GitSync.IsRepositoryRoot(path);
         gitSync.Tag = toSync;
-        gitSync.Text = toSync.Length > 1 ? $"sync ({toSync.Length:N0}개)" : "sync";
+        gitSync.Text = toSync.Length > 1 ? $"sync ({toSync.Length:N0}개)"
+            : toSync.Length == 1 && !fromList && !clickedRepository ? $"sync ({RepositoryName(toSync[0])})" : "sync";
         gitSync.Enabled = toSync.Length > 0;
         gitCommit.Available = clickedRepository;
         gitCommit.Enabled = clickedRepository && !busyRepositories.Contains(Path.TrimEndingDirectorySeparator(path!));
@@ -1013,6 +1017,20 @@ internal sealed partial class ExplorerTab : TabPage
 
     private static string RepositoryName(string repository) =>
         Path.GetFileName(repository) is { Length: > 0 } name ? name : repository;
+
+    // A folder's direct child folders, or none when it cannot be read.
+    private static string[] ChildFolders(string folder)
+    {
+        try
+        {
+            return Directory.GetDirectories(folder);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException
+            or System.Security.SecurityException)
+        {
+            return [];
+        }
+    }
 
     // Pulls and pushes off the UI thread; the outcome stays in the status bar.
     private async Task SyncRepositoryAsync(string path)
