@@ -808,8 +808,10 @@ internal sealed partial class ExplorerTab : TabPage
         string? itemPath = file?.FullName ?? path;
         properties.Tag = copyAsPath.Tag = itemPath;
         properties.Available = copyAsPath.Available = itemPath is not null;
-        // In the search results, each entry's menu leads to the folder it is in.
-        string? located = fromList && IsSearchResults ? file?.FullName ?? path : null;
+        // In the search results, each entry's menu leads to the folder it is in; elsewhere a file's symbolic link
+        // leads to the folder of the file it points to, as a shortcut's does in Windows Explorer.
+        string? located = fromList && IsSearchResults ? file?.FullName ?? path
+            : fromList && file is not null && ShellIcons.IsSymbolicLink(file) ? LinkTargetPath(file) : null;
         openFileLocation.Tag = located;
         openFileLocation.Available = located is not null;
         if (fromList && IsSearchResults)
@@ -821,6 +823,19 @@ internal sealed partial class ExplorerTab : TabPage
                 ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
         MenuLayout.ApplyDpi(folderMenu, files.Font, dpi);
         folderMenu.Show(source, location);
+    }
+
+    // Where a link ends, after any links it points to; null when that cannot be read.
+    private static string? LinkTargetPath(FileInfo link)
+    {
+        try
+        {
+            return link.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private void CreateEntry(bool textDocument)

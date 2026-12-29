@@ -61,10 +61,11 @@ internal static class ShellIcons
     }
 
     // The type Windows Explorer's "Type" column shows ("파일 폴더", "텍스트 문서"), from the registered type of
-    // the extension without opening the file; looked up once per extension.
+    // the extension without opening the file; looked up once per extension. A file's symbolic link has the
+    // type ".symlink", whatever its extension, as in Windows Explorer; a folder's stays a folder.
     internal static string TypeName(FileSystemInfo entry)
     {
-        string key = entry is DirectoryInfo ? "\\" : Path.GetExtension(entry.Name).ToLowerInvariant();
+        string key = entry is DirectoryInfo ? "\\" : IsSymbolicLink(entry) ? ".symlink" : Path.GetExtension(entry.Name).ToLowerInvariant();
         return typeNames.GetOrAdd(key, static key =>
         {
             bool folder = key == "\\";
@@ -77,6 +78,19 @@ internal static class ShellIcons
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> typeNames = new(StringComparer.Ordinal);
+
+    // Other reparse points (cloud placeholders, deduplicated files) have no link target.
+    internal static bool IsSymbolicLink(FileSystemInfo entry)
+    {
+        try
+        {
+            return entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is not null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     private static Bitmap? LoadImage(int index, int size, int overlay = 0)
     {
