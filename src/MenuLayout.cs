@@ -28,6 +28,22 @@ internal static class MenuLayout
         }
     }
 
+    // Shows a menu at a point on the screen, on the monitor under that point. WinForms keeps a drop-down on the
+    // monitor holding most of its rectangle, so a menu opened near a monitor's edge, reaching mostly onto the
+    // monitor next to it, would be moved over there. Placed on the point's monitor first, opening to the left or
+    // upwards where it does not fit, as Windows' own menus do, it is already where WinForms keeps it.
+    internal static void ShowAt(ToolStripDropDown menu, Point screen, int dpi)
+    {
+        Rectangle area = Screen.FromPoint(screen).WorkingArea;
+        Size size = menu.GetPreferredSize(Size.Empty);
+        // Sized for its cached DPI until shown on the form's monitor (see FontFor), then rescaled to that DPI.
+        if (dpi > 0 && menu.DeviceDpi > 0 && menu.DeviceDpi != dpi)
+            size = new Size(size.Width * dpi / menu.DeviceDpi, size.Height * dpi / menu.DeviceDpi);
+        int x = screen.X + size.Width <= area.Right ? screen.X : Math.Max(area.Left, screen.X - size.Width);
+        int y = screen.Y + size.Height <= area.Bottom ? screen.Y : Math.Max(area.Top, screen.Y - size.Height);
+        menu.Show(new Point(x, y));
+    }
+
     // A drop-down is a top-level window: when its handle is created on a monitor whose DPI differs from its
     // cached DeviceDpi (the primary monitor's until first shown), WinForms assumes the font was sized for that
     // cached DPI and multiplies it by new/cached. The form's font is already sized for the form's DPI, so give

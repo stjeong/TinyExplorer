@@ -192,7 +192,7 @@ internal sealed partial class ExplorerTab
         foreach (var (entryColumn, item) in columnItems)
             item.Checked = !hiddenColumns.Contains(entryColumn);
         MenuLayout.ApplyDpi(columnMenu, files.Font, dpi);
-        columnMenu.Show(screen);
+        MenuLayout.ShowAt(columnMenu, screen, dpi);
     }
 
     // The header is the list's child window; its WM_CONTEXTMENU comes on a right click there.

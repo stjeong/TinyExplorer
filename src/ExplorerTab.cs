@@ -823,7 +823,7 @@ internal sealed partial class ExplorerTab : TabPage
             toggleFavorite.Text = favorites.Contains(Path.TrimEndingDirectorySeparator(path))
                 ? "즐겨 찾기에서 제거" : "즐겨 찾기에 추가";
         MenuLayout.ApplyDpi(folderMenu, files.Font, dpi);
-        folderMenu.Show(source, location);
+        MenuLayout.ShowAt(folderMenu, source.PointToScreen(location), dpi);
     }
 
     // Where a link ends, after any links it points to; null when that cannot be read.
@@ -1980,7 +1980,7 @@ internal sealed partial class ExplorerTab : TabPage
         MenuLayout.ApplyDpi(menu, files.Font, dpi);
         // Disposed after the chosen item's action, which runs after Closed.
         menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
-        menu.Show(Cursor.Position);
+        MenuLayout.ShowAt(menu, Cursor.Position, dpi);
     }
 
     private void CreateShortcutsIn(string folder, string[] sources)

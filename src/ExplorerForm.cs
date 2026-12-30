@@ -1960,7 +1960,7 @@ internal sealed class ExplorerForm : Form
         }
         if (favoritesMenu.Items.Count == 0)
             favoritesMenu.Items.Add(new ToolStripMenuItem("등록된 즐겨 찾기가 없습니다.") { Enabled = false });
-        favoritesMenu.Show(tabs, location);
+        MenuLayout.ShowAt(favoritesMenu, tabs.PointToScreen(location), DeviceDpi);
     }
 
     // Ctrl+click shows the favorite in the current tab instead of a new one.
