@@ -1367,8 +1367,13 @@ internal sealed class ExplorerForm : Form
                 // Files copied inside a Remote Desktop session; the shell copies them with its own progress UI
                 // and the folder watcher refreshes the view as they arrive.
                 // The shell refuses some of these clipboards; then the files are read here.
+                string[] pasted = VirtualFilePaste.ReadEntries() is { } entries
+                    ? VirtualFilePaste.TopLevelPaths(destination, entries)
+                    : [];
                 if (!ShellPaste.TryPasteInto(destination, Handle))
                     _ = PasteVirtualFilesAsync(destination);
+                else if (pasted.Length > 0)
+                    _ = SelectWhenPastedAsync(destination, pasted);
                 return;
             }
 
@@ -1417,17 +1422,7 @@ internal sealed class ExplorerForm : Form
                 created = copied;
             }
 
-            // The pasted items become the selection, as in Windows Explorer.
-            foreach (ExplorerTab tab in tabs.Pages)
-            {
-                if (string.Equals(tab.CurrentPath, destination, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (created.Length > 0)
-                        tab.RefreshCurrentView(created);
-                    else
-                        tab.RefreshCurrentView();
-                }
-            }
+            ShowPasted(destination, created);
         }
         catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException)
         {
@@ -1472,11 +1467,7 @@ internal sealed class ExplorerForm : Form
             var progress = new Progress<string>(text => tab?.ShowNotice(text));
             string[] created = await VirtualFilePaste.CopyAsync(destination, skip, progress);
             tab?.ShowNotice($"붙여넣기 완료: {created.Length}개 항목");
-            foreach (ExplorerTab page in tabs.Pages)
-            {
-                if (string.Equals(page.CurrentPath, destination, StringComparison.OrdinalIgnoreCase))
-                    page.RefreshCurrentView(created);
-            }
+            ShowPasted(destination, created);
         }
         catch (Exception ex) // nobody awaits this task, so an error not shown here would be lost
         {
@@ -1484,6 +1475,28 @@ internal sealed class ExplorerForm : Form
             if (!IsDisposed)
                 MessageBox.Show(this, ex.Message, "붙여넣기", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    // Each tab showing the folder reads it again with the pasted items selected, as in Windows Explorer.
+    private void ShowPasted(string destination, string[] created)
+    {
+        foreach (ExplorerTab tab in tabs.Pages)
+        {
+            if (string.Equals(tab.CurrentPath, destination, StringComparison.OrdinalIgnoreCase))
+                tab.RefreshCurrentView(created);
+        }
+    }
+
+    // The shell's paste of virtual files can go on with its own progress window after the verb returns, so the
+    // items are selected once they are all there (or, after a cancel or a failure, those that came).
+    private async Task SelectWhenPastedAsync(string destination, string[] paths)
+    {
+        long giveUp = Environment.TickCount64 + 10 * 60 * 1000;
+        while (!paths.All(Path.Exists) && Environment.TickCount64 < giveUp && !IsDisposed)
+            await Task.Delay(300);
+        string[] arrived = paths.Where(Path.Exists).ToArray();
+        if (!IsDisposed && arrived.Length > 0)
+            ShowPasted(destination, arrived);
     }
 
     private static bool IsCutOnClipboard() =>

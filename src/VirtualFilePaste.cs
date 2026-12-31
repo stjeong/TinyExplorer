@@ -53,20 +53,19 @@ internal static class VirtualFilePaste
 
     internal static string TargetPath(string destination, Entry entry) => Path.Combine(destination, entry.RelativePath);
 
+    // The items the entries make directly in destination: each file or folder at the top of what was copied.
+    internal static string[] TopLevelPaths(string destination, IEnumerable<Entry> entries) =>
+        entries.Select(entry => Path.Combine(destination, entry.RelativePath.Split('\\')[0]))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
     private static string[] Copy(ComIDataObject data, string destination, IReadOnlySet<int> skip, IProgress<string> progress)
     {
         Entry[] entries = ReadEntries(data) ?? throw new IOException("클립보드에 붙여넣을 파일이 없습니다.");
         short contents = (short)DataFormats.GetFormat("FileContents").Id;
-        var created = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int done = 0;
         foreach (Entry entry in entries)
         {
             string target = TargetPath(destination, entry);
-            string top = Path.Combine(destination, entry.RelativePath.Split('\\')[0]);
-            if (seen.Add(top))
-                created.Add(top);
-
             if (entry.IsDirectory)
             {
                 Directory.CreateDirectory(target);
@@ -84,7 +83,7 @@ internal static class VirtualFilePaste
                 done++;
             }
         }
-        return created.ToArray();
+        return TopLevelPaths(destination, entries);
     }
 
     private static void WriteContents(ComIDataObject data, short format, int index, string target)
