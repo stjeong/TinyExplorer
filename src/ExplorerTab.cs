@@ -511,6 +511,16 @@ internal sealed partial class ExplorerTab : TabPage
                 return;
             }
 
+            // The drives sit beside This PC at the top of the tree; Left on a collapsed one goes up to This PC, as
+            // it goes up to the parent of any other folder.
+            if (e.KeyData == Keys.Left && tree.SelectedNode is { IsExpanded: false } drive &&
+                DriveNodes.Contains(drive))
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                tree.SelectedNode = thisPcNode;
+                return;
+            }
+
             if (e.KeyData != Keys.F2 || tree.SelectedNode is not { Tag: string path } node ||
                 node == thisPcNode || Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)) is null)
                 return;
