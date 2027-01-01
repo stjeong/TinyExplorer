@@ -632,11 +632,18 @@ internal sealed class ExplorerForm : Form
 
         // The program's icon left of the tabs is the window's system-menu icon: double-clicking it quits, as with
         // the icon of a classic title bar. A single click does nothing, so the menu does not catch the second click.
+        // Dragging it moves the window, as the rest of the header row does.
         const int NonClientLeftButtonDown = 0x00A1, NonClientLeftButtonDoubleClick = 0x00A3; // WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK
         if (m.WParam == SystemMenuHit && m.Msg is NonClientLeftButtonDown or NonClientLeftButtonDoubleClick)
         {
             if (m.Msg == NonClientLeftButtonDoubleClick && !updating)
                 BeginInvoke(windows.ExitApplication);
+            else if (m.Msg == NonClientLeftButtonDown &&
+                DragDetect(Handle, new Point(unchecked((short)(long)m.LParam), unchecked((short)((long)m.LParam >> 16)))))
+            {
+                m.WParam = CaptionHit;
+                base.WndProc(ref m);
+            }
             return;
         }
 
@@ -925,6 +932,12 @@ internal sealed class ExplorerForm : Form
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ReleaseCapture();
+
+    // Waits while the left button is held: true once the mouse leaves the drag rectangle around point (in screen
+    // coordinates), false when the button is released first.
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DragDetect(nint window, Point point);
 
     [DllImport("user32.dll")]
     private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
