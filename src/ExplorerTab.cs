@@ -521,6 +521,22 @@ internal sealed partial class ExplorerTab : TabPage
                 return;
             }
 
+            // Left on a collapsed folder goes to its parent, as the tree does by itself, but the list there then
+            // shows the folder just left selected, as going up does.
+            if (e.KeyData == Keys.Left && tree.SelectedNode is { IsExpanded: false, Tag: string left, Parent: { Tag: string } up })
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                SelectNodeFrom(up, left);
+                return;
+            }
+            // A folder opened on its own has no parent node; Left goes up from it as GoUp does.
+            if (e.KeyData == Keys.Left && tree.SelectedNode is { IsExpanded: false } opened && opened == directRoot)
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                GoUp();
+                return;
+            }
+
             if (e.KeyData != Keys.F2 || tree.SelectedNode is not { Tag: string path } node ||
                 node == thisPcNode || Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)) is null)
                 return;
